@@ -1,0 +1,757 @@
+*
+*  XMA_EMIT.A99 - Native DX10 XMA (SDSMAC) assembly source emitter and
+*                 TI Appendix B (BLWP / F$RGMY / RTWP) ABI codegen backend
+*                 for FORTRAN3_DX10.A99.
+*
+*  Replaces Beard's 80-byte proprietary binary object writer (NEWOBJ/PUNCHB)
+*  and CALL$/TEMPS/Geneve-startup conventions with native XMA source records
+*  that assemble cleanly under DX10 XMA and link under DX10 XLE.
+*
+*  All mutable buffers and state live strictly in task-private DSEG.
+*
+	DSEG
+XMABUF	BSS  80			80-CHAR ASCII XMA OUTPUT LINE
+XMAPOS	BSS  2			CURRENT WRITE PTR IN XMABUF
+XMABOP	DATA WRAOPC		WRITE ASCII
+	DATA OBFILE		FILE 2 (DX10 LUNO >22)
+	DATA XMABUF		EVEN BUFFER IN DSEG
+	DATA 80			80 BYTES (BLANK-TRIMMED BY DX10HOST)
+XMAINL	BSS  2			0=IN DSEG, 1=IN PSEG
+XMASUB	BSS  2			1=AWAITING SUBPROGRAM RPROLO HEADER
+FSPRG3	BSS  2			0=MAIN, 1=SUBROUTINE, 2=FUNCTION
+VDATCR	BSS  2			CURRENT DSEG BYTE OFFSET IN D0
+XMANM6	BSS  8			6-CHAR UPPERCASE MODULE NAME + NUL
+XMACLN	BSS  8			6-CHAR UPPERCASE CALLEE NAME + NUL
+KWTBL	BSS  16			UP TO 8 KEYWORD WORDS FOR TI CALL
+LITCNT	BSS  2			COUNT OF CONSTANT-ARG LITERAL WORDS
+LITPOL	BSS  64			UP TO 32 LITERAL WORDS FOR CONSTANT ARGS
+XMAFEX	BSS  2			NONZERO IF F$EXCT REFERENCED
+XMAXPR	BSS  2			NONZERO IF F$XPRE REFERENCED
+XMARGM	BSS  2			NONZERO IF F$RGMY REFERENCED
+XMASV1	BSS  2			LEAF SAVE SLOTS (ZERO ALIASING)
+XMASV2	BSS  2
+XMASV3	BSS  2
+XMASV4	BSS  2
+XMASV5	BSS  2
+XMASV6	BSS  2			OUTER ROUTINE R11 SAVE (XMAHDR/ENDD/SPR/FIN)
+XMASV7	BSS  2			XMAHEX R2 SAVE
+XMASV8	BSS  2			XMAHEX R4 SAVE
+XMASV9	BSS  2			XMAHEX R6 SAVE
+XMASVC	BSS  2			XMACLR R0 SAVE (NO ALIASING)
+XMASVD	BSS  2			XMACLR R1 SAVE (NO ALIASING)
+XMASVE	BSS  2			XMACP6 R2 SAVE (NO ALIASING)
+XMASVF	BSS  2			XMACP6 R3 SAVE (NO ALIASING)
+XMACNT	BSS  2
+XMAKWI	BSS  2
+XMAKWB	BSS  2
+XMAFLG	BSS  2
+XMAARG	BSS  2			XMATICL SAVED DESCRIPTOR/OFFSET
+XMAKWV	BSS  2			XMATICL CURRENT KEYWORD WORD
+	DEND
+*
+	PSEG
+*
+*  XMACLR - Fill XMABUF with 80 ASCII spaces and reset XMAPOS
+*
+XMACLR	MOV  R0,@XMASVC
+	MOV  R1,@XMASVD
+	LI   R0,XMABUF
+	MOV  R0,@XMAPOS
+	LI   R1,40
+XMACL1	MOV  @EBLANK,*R0+
+	DEC  R1
+	JNE  XMACL1
+	MOV  @XMASVC,R0
+	MOV  @XMASVD,R1
+	B    *R11
+*
+*  XMAFLS - Flush XMABUF as one XMA source record to File 2 (LUNO >22)
+*
+XMAFLS	MOV  R11,@XMASV3
+	MOV  R4,@XMASV4
+	LI   R4,XMABOP
+	BLWP @CIO$
+	JEQ  XMAFL1
+	B    @IOABOR
+XMAFL1	BL   @XMACLR
+	MOV  @XMASV4,R4
+	MOV  @XMASV3,R11
+	B    *R11
+*
+*  XMAPUT - Append NUL-terminated ASCII string at R0 to XMABUF
+*
+XMAPUT	MOV  R1,@XMASV1
+	MOV  @XMAPOS,R1
+XMAPT1	MOVB *R0+,R12
+	JEQ  XMAPT2
+	MOVB R12,*R1+
+	JMP  XMAPT1
+XMAPT2	MOV  R1,@XMAPOS
+	MOV  @XMASV1,R1
+	B    *R11
+*
+*  XMAHEX - Append 4-digit uppercase hex of R5 to XMABUF
+*
+XMAHEX	MOV  R11,@XMASV5
+	MOV  R2,@XMASV7
+	MOV  R4,@XMASV8
+	MOV  R6,@XMASV9
+	MOV  @XMAPOS,R2
+	BL   @HEXCVT		WRITES 4 HEX CHARS AT *R2+
+	MOV  R2,@XMAPOS
+	MOV  @XMASV7,R2
+	MOV  @XMASV8,R4
+	MOV  @XMASV9,R6
+	MOV  @XMASV5,R11
+	B    *R11
+*
+*  XMACPY6 - Copy up to 6 non-blank chars from R0 to R1, NUL-terminated.
+*            If all blank, writes 'MAIN'.
+*
+XMACP6	MOV  R2,@XMASVE
+	MOV  R3,@XMASVF
+	LI   R2,6
+	CLR  R3
+XMAC61	MOVB *R0+,R12
+	CB   R12,@EBLANK
+	JEQ  XMAC62
+	MOVB R12,*R1+
+	INC  R3
+XMAC62	DEC  R2
+	JNE  XMAC61
+	MOV  R3,R3
+	JNE  XMAC63
+	LI   R0,XMADFN
+	MOVB *R0+,*R1+
+	MOVB *R0+,*R1+
+	MOVB *R0+,*R1+
+	MOVB *R0+,*R1+
+XMAC63	CLR  R12
+	MOVB R12,*R1
+	MOV  @XMASVE,R2
+	MOV  @XMASVF,R3
+	B    *R11
+*
+*  XMAHDR - Emit module header (IDT, DEF, DSEG WSP/D0) at GCCONT
+*           Called right after TPROGN is populated and VDATSI/VCMNSI set.
+*
+XMAHDR	MOV  R11,@XMASV6
+	CLR  @XMAINL
+	CLR  @XMASUB
+	CLR  @VDATCR
+	CLR  @LITCNT
+	CLR  @XMAFEX
+	CLR  @XMAXPR
+	CLR  @XMARGM
+	BL   @XMACLR
+*  Build 6-char module name in XMANM6
+	LI   R0,TPROGN
+	LI   R1,XMANM6
+	BL   @XMACP6
+*  Emit:        IDT  '<NAME>'
+	LI   R0,XMSIDT
+	BL   @XMAPUT
+	LI   R0,XMANM6
+	BL   @XMAPUT
+	LI   R0,XMSQT
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  Emit:        DEF  <NAME>
+	LI   R0,XMSDEF
+	BL   @XMAPUT
+	LI   R0,XMANM6
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  Emit:        DSEG
+	LI   R0,XMSDSG
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  Emit: WSP    BSS  32
+	LI   R0,XMSWSP
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  If subprogram (FMAIN == 0), emit TI Appendix B traceback 3 words
+	MOV  @FMAIN,R5
+	JNE  XMAHD1
+	LI   R0,XMSTBK
+	BL   @XMAPUT
+	BL   @XMAFLS
+XMAHD1	EQU  $
+*  Emit: D0     EQU  $
+	LI   R0,XMSD0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @XMASV6,R11
+	B    *R11
+*
+*  XMAENDD - Close DSEG (pad to VDATSI), emit BLANK COMMON CSEG if needed,
+*            then open PSEG and emit MAIN prologue (or arm XMASUB for subr).
+*
+XMAENDD	MOV  R11,@XMASV6
+*  Pad DSEG from VDATCR to VDATSI (minimum 4 bytes for TEMPS)
+	MOV  @VDATSI,R5
+	CI   R5,4
+	JHE  XMAED0
+	LI   R5,4
+XMAED0	S    @VDATCR,R5
+	JLE  XMAED1
+	LI   R0,XMSBSS
+	BL   @XMAPUT
+	BL   @XMAHEX
+	BL   @XMAFLS
+XMAED1	LI   R0,XMSDND
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  If VCMNSI > 0, emit CSEG 'BLANK'
+	MOV  @VCMNSI,R5
+	JEQ  XMAED2
+	LI   R0,XMSCSG
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSC0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSBSS
+	BL   @XMAPUT
+	BL   @XMAHEX
+	BL   @XMAFLS
+	LI   R0,XMSCND
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  Enter PSEG
+XMAED2	SETO @XMAINL
+	LI   R0,XMSPSG
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSP0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @FMAIN,R5
+	JEQ  XMAEDS
+*  MAIN PROGRAM PROLOGUE (DX10 TASK header + F$XPRE + R3/R10 setup)
+	SETO @XMAXPR
+	SETO @XMAFEX
+	LI   R0,XMANM6
+	BL   @XMAPUT
+	LI   R0,XMABUF+7
+	MOV  R0,@XMAPOS
+	LI   R0,XMSMP1		'DATA WSP,PSTART,0'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSMP2		'PSTART BLWP @F$XPRE'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSMP3		'       DATA D0'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSMP4		'       LI   R3,D0'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSMP5		'       LI   R10,F$EXCT'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @XMASV6,R11
+	B    *R11
+*  SUBPROGRAM: arm XMASUB to capture -NARGS from RPROLO SDATA
+XMAEDS	SETO @XMASUB
+	MOV  @XMASV6,R11
+	B    *R11
+*
+*  XMASPR - Emit TI Appendix B subprogram prologue with NARGS in R5
+*           (Called when first SDATA arrives with XMASUB != 0)
+*
+XMASPR	MOV  R11,@XMASV6
+	CLR  @XMASUB
+	SETO @XMARGM
+	SETO @XMAFEX
+	MOV  R5,@XMASV2		SAVE NARGS
+*  <NAME> DATA WSP,PSTART
+	LI   R0,XMANM6
+	BL   @XMAPUT
+	LI   R0,XMABUF+7
+	MOV  R0,@XMAPOS
+	LI   R0,XMSSP1		'DATA WSP,PSTART'
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  PSTART BL   @F$RGMY
+	LI   R0,XMSSP2
+	BL   @XMAPUT
+	BL   @XMAFLS
+*         DATA ><NARGS>
+	LI   R0,XMSDAX
+	BL   @XMAPUT
+	MOV  @XMASV2,R5
+	BL   @XMAHEX
+	BL   @XMAFLS
+*         DATA D0+>0004
+	LI   R0,XMSSP3
+	BL   @XMAPUT
+	BL   @XMAFLS
+*  PNAME  TEXT '<NAME6>' (6-char blank padded)
+	LI   R0,XMSSP4
+	BL   @XMAPUT
+	LI   R0,TPROGN
+	MOV  @XMAPOS,R1
+	LI   R2,6
+XMASP5	MOVB *R0+,*R1+
+	DEC  R2
+	JNE  XMASP5
+	MOV  R1,@XMAPOS
+	LI   R0,XMSQT
+	BL   @XMAPUT
+	BL   @XMAFLS
+*         LI   R3,D0
+	LI   R0,XMSMP4
+	BL   @XMAPUT
+	BL   @XMAFLS
+*         LI   R10,F$EXCT
+	LI   R0,XMSMP5
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @XMASV6,R11
+	B    *R11
+*
+*  XMADW - Emit 1 absolute word in R2 as '       DATA >xxxx'
+*          (Handles both DSEG during DATA stmts and PSEG during logic!)
+*
+XMADW	MOV  R11,@SAVER5
+	MOV  R5,@XMASV2
+	LI   R0,XMSDAX
+	BL   @XMAPUT
+	MOV  R2,R5
+	BL   @XMAHEX
+	BL   @XMAFLS
+	MOV  @XMAINL,R5
+	JEQ  XMADWD
+	INCT @VLOCN
+	JMP  XMADWX
+XMADWD	INCT @VDATCR
+XMADWX	MOV  @XMASV2,R5
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMAORG - Handle DSEG origin advance (target offset in R2) during DATA stmts
+*
+XMAORG	MOV  R11,@SAVER5
+	MOV  R2,R5
+	S    @VDATCR,R5
+	JLE  XMAORX
+	LI   R0,XMSBSS
+	BL   @XMAPUT
+	BL   @XMAHEX
+	BL   @XMAFLS
+	MOV  R2,@VDATCR
+XMAORX	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMAREL - Emit segment-relative address word:
+*           R2 = displacement, R5 = area code (0 = C0 COMMON, nonzero = D0 LOCAL)
+*           R0 (if odd bit wanted) = 0 (direct) or 1 (TI indirect +1)
+*
+XMAREL	MOV  R11,@SAVER5
+	MOV  R2,@XMASV2		SAVE DISP
+	MOV  R5,R5
+	JEQ  XMARC0
+	LI   R0,XMSDD0		'       DATA D0+>'
+	JMP  XMARG
+XMARC0	LI   R0,XMSDC0		'       DATA C0+>'
+XMARG	BL   @XMAPUT
+	MOV  @XMASV2,R5
+	BL   @XMAHEX
+	BL   @XMAFLS
+	INCT @VLOCN
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMALBL - Emit label definition '<pfx><hex> EQU  $'
+*           R0 = prefix char ('L','M','K','C'), R5 = 16-bit ID
+*
+XMALBL	MOV  R11,@SAVER5
+	MOV  @XMAPOS,R1
+	SWPB R0
+	MOVB R0,*R1+
+	MOV  R1,@XMAPOS
+	BL   @XMAHEX
+	LI   R0,XMSEQU
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMAREF - Emit '       DATA <pfx><hex>' (forward or backward symbolic label ref!)
+*           R0 = prefix char ('L','M','K','C'), R5 = 16-bit ID
+*
+XMAREF	MOV  R11,@SAVER5
+	MOV  R0,@XMASV2
+	LI   R0,XMSDAT
+	BL   @XMAPUT
+	MOV  @XMASV2,R0
+	MOV  @XMAPOS,R1
+	SWPB R0
+	MOVB R0,*R1+
+	MOV  R1,@XMAPOS
+	BL   @XMAHEX
+	BL   @XMAFLS
+	INCT @VLOCN
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMASRE - Emit '       DATA <SYM>' (external symbol name in NUL-terminated R0)
+*
+XMASRE	MOV  R11,@SAVER5
+	MOV  R0,@XMASV2
+	LI   R0,XMSDAT
+	BL   @XMAPUT
+	MOV  @XMASV2,R0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	INCT @VLOCN
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMABL - Emit '       BL   @<SYM>' (runtime helper name in NUL-terminated R0)
+*
+XMABL	MOV  R11,@SAVER5
+	MOV  R0,@XMASV2
+	LI   R0,XMSBL
+	BL   @XMAPUT
+	MOV  @XMASV2,R0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @VLOCN,R5
+	AI   R5,4
+	MOV  R5,@VLOCN
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMARET - Emit TI Appendix B RETURN (OPC45):
+*           SUBROUTINE (FSPRG3==1): RTWP
+*           FUNCTION   (FSPRG3==2): copy R5..R8 -> caller R0..R3 (*R13), RTWP
+*
+XMARET	MOV  R11,@SAVER5
+	MOV  @FSPRG3,R5
+	CI   R5,2
+	JNE  XMAR1
+	LI   R0,XMSFR1
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSFR2
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSFR3
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSFR4
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @VLOCN,R5
+	AI   R5,14
+	MOV  R5,@VLOCN
+XMAR1	LI   R0,XMSRTW
+	BL   @XMAPUT
+	BL   @XMAFLS
+	INCT @VLOCN
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMAEXT - Emit REF <SYM> for NUL-terminated symbol at R0
+*
+XMAEXT	MOV  R11,@SAVER5
+	MOV  R0,@XMASV2
+	LI   R0,XMSREF
+	BL   @XMAPUT
+	MOV  @XMASV2,R0
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @SAVER5,R11
+	B    *R11
+*
+*  XMAFIN - Emit literal pool (C0000..), REFs for F$XPRE/F$RGMY/F$EXCT, and END
+*
+XMAFIN	MOV  R11,@XMASV6
+*  Emit any constant-argument literals collected during TI CALLs
+	CLR  @XMACNT
+XMAFN1	C    @XMACNT,@LITCNT
+	JHE  XMAFN2
+	LI   R0,'C'
+	MOV  @XMACNT,R5
+	SLA  R5,1
+	BL   @XMALBL
+	MOV  @XMACNT,R5
+	SLA  R5,1
+	MOV  @LITPOL(R5),R2
+	BL   @XMADW
+	INC  @XMACNT
+	JMP  XMAFN1
+*  Emit REFs for TI runtime entries used by this module
+XMAFN2	MOV  @XMAXPR,R5
+	JEQ  XMAFN3
+	LI   R0,XMRXPR
+	BL   @XMAEXT
+XMAFN3	MOV  @XMARGM,R5
+	JEQ  XMAFN4
+	LI   R0,XMRRGM
+	BL   @XMAEXT
+XMAFN4	MOV  @XMAFEX,R5
+	JEQ  XMAFN5
+	LI   R0,XMREXC
+	BL   @XMAEXT
+XMAFN5	LI   R0,XMSEND
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @XMASV6,R11
+	B    *R11
+*
+*  XMATICL - TI Appendix B external subprogram CALL / FUNCTION lowering!
+*            Called from IGENRC when opcode is PCALL (direct or indirect).
+*            Consumes subprogram ptr, M, IDATA keywords, and N IADRL args
+*            from the intermediate code barrel, and emits:
+*               BLWP @<SUB>        (or MOV @D0+slot,R2 / BLWP *R2)
+*               DATA ><N>
+*               DATA <arg1>        (even=direct, +1=TI indirect!)
+*               ...
+*               MOV  R0,R5         (capture TI function return regs!)
+*               MOV  R1,R6
+*               MOV  R2,R7
+*               MOV  R3,R8
+*
+XMATICL	MOV  RTO,R5
+	ANDI R5,1
+	MOV  R5,@XMAFLG		1=INDIRECT SUBPROGRAM (CALLI$), 0=DIRECT
+*  1. Evaluate subprogram pointer
+	BL   @EVALPT
+	MOV  @XMAFLG,R5
+	JNE  XMTCI0
+*  Direct call: PADRAD points to chain word of RGSPRO entry; M39 name is PADRAD-8!
+	MOV  @PADRAD,R7
+	SETO *R7		MARK REFERENCED FOR IEND14 REF EMISSION!
+	AI   R7,-8
+	BL   @M39CVR		CONVERT M39 -> VNAME1..VNAME5
+	LI   R0,VNAME1
+	LI   R1,XMACLN
+	BL   @XMACP6		6-CHAR ASCII CALLEE NAME IN XMACLN
+	JMP  XMTCI1
+XMTCI0	EQU  $
+*  Indirect dummy subprogram: save DSEG offset in XMAARG
+	MOV  @VDISPL,@XMAARG
+XMTCI1	EQU  $
+*  2. Read M (word count) and IDATA keyword header
+	BL   @GETWOR		CONSUME M (TOTAL WORDS IN ARGLIS)
+	BL   @GETWOR		READ IDATA OPCODE (LOW BYTE = n_kw - 1)
+	ANDI R5,>00FF
+	INC  R5			n_kw = 1..8
+	MOV  R5,@XMAKWI		SAVE n_kw
+	CLR  R6
+XMTKW1	BL   @GETWOR		READ KEYWORD WORD
+	MOV  R5,@KWTBL(R6)
+	INCT R6
+	DEC  @XMAKWI
+	JNE  XMTKW1
+*  3. Extract argument count N from high byte of KWTBL[0]!
+*     Low byte of KWTBL[0] holds first 4 2-bit descriptors;
+*     KWTBL[1..] hold 8 2-bit descriptors each:
+*       01 = SDATA inline 16-bit constant -> LITPOL read-only cell
+*       10 = SADRL direct address -> even address
+*       11 = SADRL indirect address -> +1 (TI Appendix B indirect bit!)
+	MOV  @KWTBL,R2
+	MOV  R2,R5
+	SRL  R5,8
+	MOV  R5,@XMACNT		N = KWTBL[0] >> 8
+*  4. Emit BLWP @<SUB> (or indirect MOV @D0+off,R2 / BLWP *R2) + DATA >N
+	MOV  @XMAFLG,R5
+	JNE  XMTBLI
+	LI   R0,XMSBLW		'       BLWP @'
+	BL   @XMAPUT
+	LI   R0,XMACLN
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @VLOCN,R5
+	AI   R5,4
+	MOV  R5,@VLOCN
+	JMP  XMTBLN
+XMTBLI	LI   R0,XMSMI1		'       MOV  @D0+>'
+	BL   @XMAPUT
+	MOV  @XMAARG,R5
+	BL   @XMAHEX
+	LI   R0,XMSMI2		',R2'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSBL2		'       BLWP *R2'
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @VLOCN,R5
+	AI   R5,6
+	MOV  R5,@VLOCN
+XMTBLN	MOV  @XMACNT,R2
+	BL   @XMADW		DATA >N (ARGUMENT COUNT)
+*  5. Emit each argument address word according to 2-bit descriptor in KWTBL
+	CLR  @XMAKWI		WORD INDEX (BYTE OFFSET) IN KWTBL
+	LI   R5,4		FIRST WORD HAS 4 DESCRIPTORS IN LOW BYTE
+	MOV  R5,@XMAKWB
+	MOV  @KWTBL,R2
+	SLA  R2,8		SHIFT FIRST DESCRIPTOR INTO BITS 0..1
+	MOV  R2,@XMAKWV
+XMTARG	MOV  @XMACNT,R5
+	JEQ  XMTARD		DONE ALL ARGS
+	MOV  @XMAKWV,R5
+	MOV  R5,R2
+	SRL  R5,14		DESCRIPTOR: 1=CONST(SDATA), 2=DIRECT, 3=INDIRECT
+	MOV  R5,@XMAARG		SAVE DESCRIPTOR
+	SLA  R2,2
+	MOV  R2,@XMAKWV
+	DEC  @XMAKWB
+	JNE  XMTAR1
+	INCT @XMAKWI
+	MOV  @XMAKWI,R6
+	MOV  @KWTBL(R6),@XMAKWV
+	LI   R5,8
+	MOV  R5,@XMAKWB
+XMTAR1	MOV  @XMAARG,R5
+	CI   R5,1		01 = INLINE CONSTANT (SDATA + VALUE)?
+	JNE  XMTARA
+	BL   @GETWOR		CONSUME SDATA OPCODE
+	BL   @GETWOR		READ 16-BIT CONSTANT VALUE IN R5
+	MOV  R5,@VDISPL
+	JMP  XMTARC
+XMTARA	BL   @GETWOR		CONSUME SADRL OPCODE WORD
+	BL   @EVALPT		EVALUATE ARGUMENT POINTER
+	MOV  @VAREA,R5
+	CI   R5,-2		CONSTANT?
+	JEQ  XMTARC
+*  Check if indirect descriptor (desc == 3) -> add +1 for TI Appendix B!
+	MOV  @XMAARG,R5
+	CI   R5,3
+	JNE  XMTARD0
+	INC  @VDISPL		SET BIT 0 (LOW BIT = 1 -> TI INDIRECT PTR!)
+XMTARD0	BL   @GADRL		EMIT ADDRESS WORD (D0+off, C0+off, Pxxxx, etc.)
+	JMP  XMTARN
+*  Immediate constant argument -> place in read-only LITPOL and emit DATA Cxxxx
+XMTARC	MOV  @LITCNT,R5
+	MOV  R5,R6
+	SLA  R6,1
+	MOV  @VDISPL,@LITPOL(R6)
+	INC  @LITCNT
+	LI   R0,'C'
+	MOV  R6,R5
+	BL   @XMAREF		EMIT '       DATA Cxxxx'
+XMTARN	DEC  @XMACNT
+	JMP  XMTARG
+*  6. Move TI return registers R0..R3 into Beard accumulator R5..R8
+XMTARD	LI   R0,XMSCV1
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSCV2
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSCV3
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSCV4
+	BL   @XMAPUT
+	BL   @XMAFLS
+	LI   R0,XMSMP4		RESTORE R3=D0 AFTER 4-WORD FUNCTION RETURN
+	BL   @XMAPUT
+	BL   @XMAFLS
+	MOV  @VLOCN,R5
+	AI   R5,12
+	MOV  R5,@VLOCN
+	B    *RET
+*
+*  Read-only XMA template strings (NUL-terminated, in PSEG)
+*
+XMADFN	TEXT 'MAIN'
+XMSIDT	TEXT '       IDT  '''
+	BYTE 0
+XMSQT	TEXT ''''
+	BYTE 0
+XMSDEF	TEXT '       DEF  '
+	BYTE 0
+XMSREF	TEXT '       REF  '
+	BYTE 0
+XMSDSG	TEXT '       DSEG'
+	BYTE 0
+XMSDND	TEXT '       DEND'
+	BYTE 0
+XMSCSG	TEXT '       CSEG ''BLANK'''
+	BYTE 0
+XMSCND	TEXT '       CEND'
+	BYTE 0
+XMSPSG	TEXT '       PSEG'
+	BYTE 0
+XMSEND	TEXT '       END'
+	BYTE 0
+XMSWSP	TEXT 'WSP    BSS  32'
+	BYTE 0
+XMSTBK	TEXT '       DATA PNAME,PSTART,1'
+	BYTE 0
+XMSD0	TEXT 'D0     EQU  $'
+	BYTE 0
+XMSC0	TEXT 'C0     EQU  $'
+	BYTE 0
+XMSP0	TEXT 'P0     EQU  $'
+	BYTE 0
+XMSBSS	TEXT '       BSS  >'
+	BYTE 0
+XMSDAX	TEXT '       DATA >'
+	BYTE 0
+XMSDAT	TEXT '       DATA '
+	BYTE 0
+XMSDD0	TEXT '       DATA D0+>'
+	BYTE 0
+XMSDC0	TEXT '       DATA C0+>'
+	BYTE 0
+XMSEQU	TEXT '  EQU  $'
+	BYTE 0
+XMSBL	TEXT '       BL   @'
+	BYTE 0
+XMSBLW	TEXT '       BLWP @'
+	BYTE 0
+XMSBL2	TEXT '       BLWP *R2'
+	BYTE 0
+XMSMI1	TEXT '       MOV  @D0+>'
+	BYTE 0
+XMSMI2	TEXT ',R2'
+	BYTE 0
+XMSMP1	TEXT 'DATA WSP,PSTART,0'
+	BYTE 0
+XMSMP2	TEXT 'PSTART BLWP @F$XPRE'
+	BYTE 0
+XMSMP3	TEXT '       DATA D0'
+	BYTE 0
+XMSMP4	TEXT '       LI   R3,D0'
+	BYTE 0
+XMSMP5	TEXT '       LI   R10,F$EXCT'
+	BYTE 0
+XMSSP1	TEXT 'DATA WSP,PSTART'
+	BYTE 0
+XMSSP2	TEXT 'PSTART BL   @F$RGMY'
+	BYTE 0
+XMSSP3	TEXT '       DATA D0+>0004'
+	BYTE 0
+XMSSP4	TEXT 'PNAME  TEXT '''
+	BYTE 0
+XMSRTW	TEXT '       RTWP'
+	BYTE 0
+XMSFR1	TEXT '       MOV  R5,*R13'
+	BYTE 0
+XMSFR2	TEXT '       MOV  R6,@2(R13)'
+	BYTE 0
+XMSFR3	TEXT '       MOV  R7,@4(R13)'
+	BYTE 0
+XMSFR4	TEXT '       MOV  R8,@6(R13)'
+	BYTE 0
+XMSCV1	TEXT '       MOV  R0,R5'
+	BYTE 0
+XMSCV2	TEXT '       MOV  R1,R6'
+	BYTE 0
+XMSCV3	TEXT '       MOV  R2,R7'
+	BYTE 0
+XMSCV4	TEXT '       MOV  R3,R8'
+	BYTE 0
+XMRXPR	TEXT 'F$XPRE'
+	BYTE 0
+XMRRGM	TEXT 'F$RGMY'
+	BYTE 0
+XMREXC	TEXT 'F$EXCT'
+	BYTE 0
+	EVEN

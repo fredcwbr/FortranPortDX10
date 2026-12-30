@@ -1,0 +1,5 @@
+      PROGRAM HELLO
+      WRITE (*,100)
+  100 FORMAT ('HELLO FROM DX10 FORTRAN')
+      STOP
+      END

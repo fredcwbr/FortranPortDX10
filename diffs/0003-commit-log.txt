@@ -1,0 +1,117 @@
+commit 25168eaea1ce1ae134ea0550bd8eb6a326393017
+Author: fredcwbr <fredcw@gmail.com>
+Date:   Wed Dec 30 20:12:46 2026 -0300
+
+    Fix radix-16 unary negate and EDIV4, widen FTNRT to 136 cols, add 133x133 LIFE133 and MANDEL
+    
+    - FORTRAN3_DX10.A99 (OPC6F): replace Beard two's-complement NEG R5 with
+      TI radix-16 sign-magnitude negate SUB21F (MOV R5,R5 / JEQ $+6 / AI R5,>8000)
+      for REAL*4 and REAL*8 so negative expressions preserve exponent/fraction.
+    - FTNFP.A99 (EDIV4): preshift dividend >>5 and divisor >>1 (MSB=0) and
+      shift remainder left before compare, fixing division by divisors with
+      top hex digit >= 8 (e.g. 3.0/132.0 -> 3F5D 1746).
+    - FTNFP.A99 (R16FMT): add leading-zero shift and decimal round-to-nearest.
+    - FTNRT.A99: widen LINEBF from 132 to 136 bytes to support 133-column
+      TI-810/LP01 printer lines (133A1).
+    - port/dx10/examples/{LIFE133.F99, MANDEL.F99}: 133x133 Nakazoto B23/S24
+      1D Game of Life (seed 73) and 133x133 TI radix-16 Mandelbrot Set.
+    
+    Verified natively in DX10 3.7.0 (sim990 -DSIM990_LP01_CANDIDATE):
+    - LIFE133: DXFTN/XMA/XLE 0 errors; XTS finished in 0.8s; 133/133 rows
+      match ti990-life/expected-500x133.txt[:133] character-for-character.
+    - MANDEL: DXFTN/XMA/XLE 0 errors; XTS finished in 8.6s; full symmetric
+      133x133 Mandelbrot cardioid/bulbs rendered via TI radix-16 REAL*4.
+    - DX10 PF to LP01 captured 49,647 bytes across all 10 reports (DXFTN
+      maps, LIFE133 & MANDEL compiler listings, XLE/MPF maps, and 133x133
+      outputs); post-run SVS SYS300 PASS.
+
+ port/dx10/compiler/FORTRAN3_DX10.A99 | 10 ++++++--
+ port/dx10/examples/LIFE133.F99       | 34 ++++++++++++++++++++++++++++
+ port/dx10/examples/MANDEL.F99        | 44 ++++++++++++++++++++++++++++++++++++
+ port/dx10/runtime/FTNFP.A99          | 30 ++++++++++++++----------
+ port/dx10/runtime/FTNRT.A99          |  8 +++----
+ 5 files changed, 108 insertions(+), 18 deletions(-)
+
+commit 518c6d527862dd5ed6f9d620c3f7c23688042608
+Author: fredcwbr <fredcw@gmail.com>
+Date:   Wed Dec 30 19:07:04 2026 -0300
+
+    Port Beard FORTRAN compiler and TI-ABI/radix-16 runtime to native DX10
+    
+    Implements native TI-990/10A DX10 hosting for the adapted Beard FORTRAN
+    compiler (PROCEDURE FTNCOD + TASK DXFTN) and runtime (PROCEDURE FTNRT),
+    replacing Geneve/MDOS scaffolding, fixed memory addresses, Beard CALL$
+    ABI, and radix-100 floating-point constants/arithmetic:
+    
+    - Host adapter & segmentation (DX10HOST, DX10ENT, FORTRAN5_DX10, FTN7):
+      Pure DX10 XOP @IOB,15 file/EOP SVCs; all mutable state, workspaces,
+      SA1 (>1800) and SA2 (>2800) caches strictly in task-private DSEG and
+      CSEG 'FORT5' (zero >8A00/>F140/>F000 addresses, zero LIMI).
+    - Native XMA code emitter (FORTRAN3_DX10, XMA_EMIT):
+      Emits native XMA/SDSMAC assembly with PSEG/DSEG/CSEG, DX10 MAIN
+      prologue (DATA WSP,PSTART,0 / BLWP @F), TI Appendix B subprogram
+      prologue (BL @F / DATA N / DATA D0+4 / PNAME), TI BLWP calls
+      with +1 indirect bit and caller R0..R3 numeric function return ABI,
+      and fixes upstream TMS9900 division sign bug (SUB51/SUB54).
+    - Genuine TI radix-16 constants & runtime (RADIX16_SCSN, FTNRT, FTNFP):
+      64-bit decimal-to-TI-radix-16 parser verified bit-exact against all
+      12 DNOS FORT-78 1.3.0 golden witnesses; runtime F, F,
+      F formatted I/O, STOP$/NSTOP$, radix-16 arithmetic/conversions,
+      COMPLEX helpers, and rounded E/D/F formatting.
+    - Reproducible build and oracle tests (build_dx10.py, test_radix16_oracle.py).
+    
+    Verified natively inside DX10 3.7.0 (sim990 1.5.0 /10A, disposable
+    SYS300 clone; protected original archive untouched):
+    - XLE linked SYS300.DXFTN (FTNCOD 7EFE + DXFTN 48FA): 0 errors, 0 warnings.
+    - Compiled natively via XTS DXFTN, assembled via XMA (0 errors), linked
+      via XLE (0 errors) with separate PROCEDURE boundaries, mapped via MPF,
+      and executed via XTS:
+      * HELLO       -> 'HELLO FROM DX10 FORTRAN'
+      * CALLER+PLUS -> 'CALL RESULT      7     12' (I=7 preserved, J=12)
+      * R16DRV+RADD -> 'R16 CONST  -0.1000E+01  0.5000E+00 -0.3125E-01  0.1000E+03'
+                       'R16 CALC    0.4900E+02  0.5250E+02' (REAL FUNCTION RADD)
+    - Post-run DX10 SVS confirmed continued healthy SCI operation.
+    - Host checks: build_dx10.py PASS (9 modules, 0 unresolved REFs),
+      test_radix16_oracle.py PASS (12/12 witnesses), check_bootstrap.py
+      167/167 PASS, CpuBoard console tests 17/17 PASS.
+
+ port/dx10/build_dx10.py              |  191 ++
+ port/dx10/compiler/DX10ENT.A99       |    7 +
+ port/dx10/compiler/DX10FORT.EQ9      |   12 +
+ port/dx10/compiler/DX10HOST.A99      |  475 +++
+ port/dx10/compiler/FORTRAN1_DX10.A99 | 4381 ++++++++++++++++++++++++++++
+ port/dx10/compiler/FORTRAN3_DX10.A99 | 5346 ++++++++++++++++++++++++++++++++++
+ port/dx10/compiler/FORTRAN5_DX10.A99 | 1974 +++++++++++++
+ port/dx10/compiler/FTN7.A99          |   10 +
+ port/dx10/compiler/RADIX16_SCSN.A99  |  437 +++
+ port/dx10/compiler/XMA_EMIT.A99      |  757 +++++
+ port/dx10/runtime/FTNFP.A99          |  999 +++++++
+ port/dx10/runtime/FTNRT.A99          |  761 +++++
+ port/dx10/test_radix16_oracle.py     |  137 +
+ 13 files changed, 15487 insertions(+)
+
+commit 049a97359a8e1952e614f23cf24872b4a46f90c4
+Author: fredcwbr <fredcw@gmail.com>
+Date:   Wed Dec 30 19:07:04 2026 -0300
+
+    Add additive -pa native XMA/SDSMAC assembly output mode to a99
+    
+    Preserves existing TI-99/Geneve .x99 output byte-for-byte while adding
+    an additive -pa flag that emits native TI-990 XMA/SDSMAC assembly with
+    PSEG, DSEG, CSEG, DEF, and REF directives for cross-assembly via asm990
+    and native DX10 linking via XLE.
+    
+    Verified locally (Debian Linux x86_64, gcc 14.2.0 / clang 19.1.7):
+    - port/dx10/check_bootstrap.py: 167/167 PASS (gcc-O0, gcc-O2, clang-O2,
+      gcc-sanitized ASan/UBSan); all 7 baseline .x99 objects byte-identical
+      to commit d05c579 and to unmodified parent 30471436 under gcc -m32.
+    - All 4 a99 -pa compiler modules assemble cleanly under asm990 2.4.9
+      with 0 errors.
+
+ a99/Build/a99.h      |  14 +++
+ a99/Build/a99main.c  |   4 +
+ a99/Build/a99pass1.c | 279 ++++++++++++++++++++++++++++++++++++++++++++++++---
+ a99/Build/a99pass2.c |  88 +++++-----------
+ a99/Build/a99proto.h |   8 ++
+ a99/Build/a99psop.c  |  56 ++++++-----
+ 6 files changed, 346 insertions(+), 103 deletions(-)

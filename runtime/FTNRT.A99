@@ -1,0 +1,761 @@
+       TITL 'FTNRT - NATIVE DX10 FORTRAN RUNTIME (TI-ABI & I/O)'
+       IDT  'FTNRT'
+*
+*  FTNRT - Native TI-990/10A DX10 FORTRAN Runtime Procedure.
+*
+*  Pure read-only PROCEDURE code (PSEG); all mutable state (workspaces,
+*  DX10 SVC call blocks, unit table, formatted line buffer, FORMAT state)
+*  resides strictly in task-private DSEG.
+*
+*  Provides:
+*    F$RGMY  - TI Appendix B argument receiver (direct + low-bit indirect)
+*    F$XPRE  - DX10 task runtime initialization (opens stdout LUNO >20)
+*    F$EXCT  - BLWP *R10 formatted/scalar/array I/O engine
+*    STOP$   - Normal FORTRAN STOP (closes open units + DX10 SVC >16)
+*    NSTOP$  - FORTRAN STOP n (writes STOP code + closes + DX10 SVC >16)
+*    PAUSE$  - FORTRAN PAUSE (non-blocking in DX10 batch mode)
+*    CGTEX$  - Computed GOTO dispatcher
+*    J4MUL$  - INTEGER*4 signed multiply
+*    J4DIV$  - INTEGER*4 signed divide
+*    ADDCH$, SUBCH$, NUMBC$ - subscript check helpers
+*
+       DEF  F$RGMY,F$XPRE,F$EXCT
+       DEF  STOP$,NSTOP$,PAUSE$,CGTEX$
+       DEF  J4MUL$,J4DIV$,ADDCH$,SUBCH$,NUMBC$
+       REF  R16FMT
+*
+*  DX10 I/O SVC subopcodes (TI 946250-9703 Table 10-1)
+*
+DXOPEN EQU  >0000
+DXCLOS EQU  >0100
+DXCLEO EQU  >0200
+DXRDAS EQU  >0900
+DXWRAS EQU  >0B00
+*
+       PSEG
+*
+***********************************************************************
+*  F$RGMY - Exact TI Appendix B Nonreentrant Argument Receiver
+*
+*  Callee invokes via:
+*     BL   @F$RGMY
+*     DATA N_callee
+*     DATA T_ptr        (DSEG table receiving resolved direct addresses)
+*     TEXT 'NAME  '     (6-byte name)
+*  Caller invoked callee via:
+*     BLWP @SUB
+*     DATA N_caller
+*     DATA A1           (even = direct addr, odd/+1 = TI indirect ptr)
+*     ...
+***********************************************************************
+F$RGMY MOV  *R11+,R0            N_callee
+       MOV  *R11+,R1            T_ptr in callee DSEG
+       AI   R11,6               SKIP 6-BYTE TRACEBACK NAME
+       MOV  *R14+,R2            N_caller from caller inline list
+FRGML1 MOV  R2,R2               ANY CALLER ARGS LEFT?
+       JEQ  FRGMDN
+       MOV  *R14+,R4            NEXT CALLER ARG WORD
+       MOV  R0,R0               CALLEE SLOT REMAINING?
+       JEQ  FRGMNX              EXTRA ARG -> SKIP
+       COC  @KBIT0,R4           IS BIT 15 (>0001) SET?
+       JNE  FRGMDR              0 -> DIRECT ADDRESS
+       ANDI R4,>FFFE            CLEAR TAG BIT
+       MOV  *R4,R4              DEREFERENCE INDIRECT POINTER
+FRGMDR MOV  R4,*R1+             STORE DIRECT ADDR INTO CALLEE DSEG SLOT
+       DEC  R0
+FRGMNX DEC  R2
+       JMP  FRGML1
+FRGMDN B    *R11                RETURN TO CALLEE BODY
+*
+***********************************************************************
+*  F$XPRE - DX10 Runtime Task Initialization (BLWP @F$XPRE / DATA D0)
+***********************************************************************
+F$XPRE DATA RTWSP,EXPRE
+*
+EXPRE  INCT R14                 SKIP INLINE DATA D0
+       LI   R0,RTUNIT
+       LI   R1,16
+EXP1   CLR  *R0+                CLEAR 16 UNIT STATE SLOTS
+       DEC  R1
+       JNE  EXP1
+       CLR  @RTLEN
+       CLR  @FMTPTR
+       CLR  @FMTCUR
+*  Attempt to open LUNO >20 (FORTRAN * / unit 0 default output)
+       LI   R6,0                UNIT 0 -> LUNO >20
+       BL   @RTOPEN
+       RTWP
+*
+***********************************************************************
+*  STOP$ / NSTOP$ / PAUSE$ - Clean DX10 Task Termination (SVC >16)
+***********************************************************************
+NSTOP$ MOV  *R11+,R5            STOP CODE (R5)
+       LWPI RTWSP
+       MOV  @10(R13),R5         (KEEP CODE IN R5 IF NEEDED)
+       JMP  STOPCL
+PAUSE$ B    *R11                NO-OP IN BATCH DX10
+STOP$  LWPI RTWSP
+STOPCL LI   R6,0
+STCL1  BL   @RTCLOS
+       INC  R6
+       CI   R6,16
+       JLT  STCL1
+       LI   R0,>1600
+       MOV  R0,@RTEOP
+       XOP  @RTEOP,15           DX10 END OF PROGRAM SVC (>16)
+       JMP  $-4
+*
+***********************************************************************
+*  CGTEX$ - Computed GOTO (BL @CGTEX$ / DATA N*2 / DATA L1 ... Ln)
+*           Index in R5 (1..N); out-of-range falls through after table
+***********************************************************************
+CGTEX$ MOV  *R11+,R0            R0 = N*2 (BYTE LENGTH OF TABLE)
+       DEC  R5                  0-BASED INDEX
+       JLT  CGTFL               < 1 -> FALL THROUGH
+       SLA  R5,1                BYTE OFFSET
+       C    R5,R0
+       JHE  CGTFL               > N -> FALL THROUGH
+       A    R11,R5
+       MOV  *R5,R11             TARGET LABEL ADDRESS
+       B    *R11
+CGTFL  A    R0,R11              SKIP TABLE
+       B    *R11
+*
+***********************************************************************
+*  Subscript / integer helpers
+***********************************************************************
+ADDCH$ INCT R11
+       B    *R11
+SUBCH$ INCT R11
+       B    *R11
+NUMBC$ B    *R11
+*
+*  J4MUL$: 32-bit signed (R5:R6) *= (*R2 : @2(R2)) -> R5:R6
+*
+J4MUL$ MOV  *R2+,R0             B_HI
+       MOV  *R2,R1              B_LO
+       MOV  R5,R7               SAVE A_HI
+       MOV  R6,R4               SAVE A_LO
+       MPY  R1,R4               A_LO * B_LO -> R4:R5 (HI=R4, LO=R5)
+       MOV  R4,R8               R8 = HI(A_LO * B_LO)
+       MOV  R5,R9               R9 = RESULT LO
+       MOV  R7,R4               A_HI
+       MPY  R1,R4               A_HI * B_LO -> R4:R5 (LOW=R5)
+       A    R5,R8
+       MOV  R6,R4               A_LO
+       MPY  R0,R4               A_LO * B_HI -> R4:R5 (LOW=R5)
+       A    R5,R8
+       MOV  R8,R5               RESULT HI
+       MOV  R9,R6               RESULT LO
+       B    *R11
+*
+*  J4DIV$: 32-bit signed (R5:R6) /= (*R2 : @2(R2)) -> R5:R6 (simple 16-bit divisor fast path)
+*
+J4DIV$ MOV  @2(R2),R1           DIVISOR LO
+       JEQ  J4DVX               DIV BY ZERO -> LEAVE UNCHANGED
+       MOV  R5,R0
+       XOR  *R2,R0              RESULT SIGN IN R0 BIT 0
+       MOV  R5,R5
+       JGT  J4DP1
+       JEQ  J4DP1
+       INV  R5
+       INV  R6
+       INC  R6
+       JNC  J4DP1
+       INC  R5
+J4DP1  MOV  R1,R2
+       ABS  R2
+       DIV  R2,R5               (R5:R6)/R2 -> Q=R5, REM=R6
+       MOV  R5,R6
+       CLR  R5
+       MOV  R0,R0
+       JGT  J4DVX
+       JEQ  J4DVX
+       NEG  R6
+       SETO R5
+J4DVX  B    *R11
+*
+***********************************************************************
+*  F$EXCT - Execution Time I/O Package (BLWP *R10)
+*
+*  Dispatches:
+*    >06 STOPIO  - finish trailing FORMAT literals and flush record
+*    >08 STARTI  - decode STARTI keyword/params, open LUNO, init line
+*    >0A SCLRIO  - format & emit one scalar variable (type in bits 5..7)
+*    >0C ARRYIO  - array I/O (minimal scalar-element loop)
+*    >10 CHARIO  - character I/O
+***********************************************************************
+F$EXCT DATA IOWSP,EEXCT
+*
+EEXCT  MOV  *R14+,R1            OPCODE WORD (BIT 0=IND, BITS 5..7=TYPE, LOW 7=OP)
+       MOV  R1,R2
+       ANDI R1,>007F
+       CI   R1,>0008            STARTI?
+       JEQ  DOSTRT
+       CI   R1,>000A            SCLRIO?
+       JEQ  DOSCLR
+       CI   R1,>0006            STOPIO?
+       JEQ  DOSTOP
+       CI   R1,>000C            ARRYIO?
+       JEQ  DOARRY
+       CI   R1,>0010            CHARIO?
+       JEQ  DOCHAR
+       RTWP                     UNKNOWN / ERROR -> RETURN SAFELY
+*
+*  STARTI (>08): decode keyword word + up to 6 parameter words
+*
+DOSTRT MOV  *R14+,R4            KEYWORD WORD
+       MOV  R4,@IOFLAG          BIT 0 (>8000): 1=WRITE, 0=READ
+       SLA  R4,2                SHIFT LEFT 2 BITS (NEXT PARAM = UNIT)
+       BL   @KXLA               TRANSLATE UNIT PARAM -> R5
+       MOV  R5,R5
+       JEQ  DSU0
+       MOV  *R5,R5              DEREF UNIT NUMBER
+DSU0   MOV  R5,@IOUNIT
+*  Param 2: FORMAT pointer
+       BL   @KXLA
+       MOV  R5,@FMTPTR
+       MOV  R5,@FMTCUR
+*  Params 3..7: END, ERR, REC, IOSTAT, ORD (consume from caller stream!)
+       BL   @KXLA
+       MOV  R5,@IOENDL
+       BL   @KXLA
+       MOV  R5,@IOERRL
+       BL   @KXLA
+       MOV  R5,@IORECN
+       BL   @KXLA
+       MOV  R5,@IOSTAT
+       BL   @KXLA
+*  Open unit if not open yet
+       MOV  @IOUNIT,R6
+       BL   @RTOPEN
+*  Clear output line buffer & FORMAT repeat state
+       BL   @CLRLIN
+       CLR  @FMTRPT
+       CLR  @FMTPOS
+*  Advance past opening '(' of FORMAT string if present
+       MOV  @FMTCUR,R8
+       JEQ  DSTRX
+       CB   *R8,@KLPAR
+       JNE  DSTRX
+       INC  R8
+       MOV  R8,@FMTCUR
+DSTRX  RTWP
+*
+*  KXLA - Beard STARTI 2-bit key decoder (00=none, 01=inline, 10=dir, 11=ind)
+*
+KXLA   MOV  R4,R4
+       JLT  KX1
+       SLA  R4,1                SHIFT LEFT 1 BIT (ZERO FILL)
+       JLT  KX2                 01 -> INLINE WORD ADDRESS = R14
+       CLR  R5                  00 -> OMITTED
+       JMP  KX3
+KX2    MOV  R14,R5
+       JMP  KX5
+KX1    SLA  R4,1
+       JLT  KX4                 11 -> INDIRECT (**R14)
+       MOV  *R14,R5             10 -> DIRECT (*R14)
+       JMP  KX5
+KX4    MOV  *R14,R5
+       MOV  *R5,R5
+KX5    INCT R14
+KX3    SLA  R4,1                COMPLETE 2-BIT LEFT SHIFT
+       B    *R11
+*
+*  STOPIO (>06): process any trailing FORMAT literals / slashes, flush line!
+*
+DOSTOP MOV  @IOFLAG,R0
+       JGT  DSTPX               READ: NOTHING TO FLUSH
+       JEQ  DSTPX
+       BL   @FMTSCN             EMIT ANY REMAINING LITERALS / X / /
+       BL   @FLSLIN             WRITE LINE TO DX10 LUNO
+DSTPX  RTWP
+*
+*  DOARRY / DOCHAR - minimal handlers
+*
+DOARRY INCT R14                 CONSUME ARRAY DESCRIPTOR
+       RTWP
+DOCHAR RTWP
+*
+*  SCLRIO (>0A): format one scalar item using FORMAT string
+*                R2 = opcode word: bit 0 = indirect, bits 5..7 = type (0..7)
+*
+DOSCLR MOV  *R14+,R3            ADDRESS WORD
+       MOV  R2,R0
+       JGT  DSC1                BIT 0 CLEAR -> DIRECT
+       JEQ  DSC1
+       MOV  *R3,R3              BIT 0 SET -> INDIRECT (DUMMY ARG!)
+DSC1   MOV  R3,@IOVADR          SAVE VALUE ADDRESS
+       MOV  R2,R0
+       ANDI R0,>0700
+       SRL  R0,8
+       MOV  R0,@IOVTYP          0=I*2,1=I*1,2=I*4,3=R*4,4=R*8,5=C*8,6=C*16,7=L*2
+*  Scan FORMAT until next data edit descriptor (I, F, E, D, Z, A, L)
+       BL   @FMTNXT             RETURNS R0=CODE ('I','F','E','D','Z','A','L'), R1=W, R2=D
+       MOV  R0,R0
+       JEQ  DSCX                NO FORMAT DESCRIPTOR -> DONE
+       CI   R0,'I'
+       JEQ  DOFMI
+       CI   R0,'Z'
+       JEQ  DOFMZ
+       CI   R0,'A'
+       JEQ  DOFMA
+       CI   R0,'F'
+       JEQ  DOFMF
+       CI   R0,'E'
+       JEQ  DOFMF
+       CI   R0,'D'
+       JEQ  DOFMF
+       JMP  DSCX
+*
+*  Format Integer (Iw) right-justified in width R1
+*
+DOFMI  MOV  @IOVADR,R3
+       MOV  @IOVTYP,R4
+       CI   R4,1                I*1 (HIGH BYTE)?
+       JEQ  DFMI1
+       CI   R4,2                I*4 (LOW WORD AT +2)?
+       JEQ  DFMI4
+       MOV  *R3,R5              I*2 SIGNED
+       JMP  DFMIG
+DFMI1  MOVB *R3,R5
+       SRA  R5,8
+       JMP  DFMIG
+DFMI4  MOV  @2(R3),R5
+DFMIG  BL   @FMTINT             FORMAT SIGNED R5 IN WIDTH R1 INTO LINEBF
+       JMP  DSCX
+*
+*  Format Hex (Zw) right-justified in width R1
+*
+DOFMZ  MOV  @IOVADR,R3
+       MOV  *R3,R5
+       BL   @FMTHEX             FORMAT 4-HEX R5 IN WIDTH R1 INTO LINEBF
+       JMP  DSCX
+*
+*  Format ASCII (Aw)
+*
+DOFMA  MOV  @IOVADR,R3
+       MOV  R1,R4
+       JGT  DFMA1
+       LI   R4,2
+DFMA1  MOVB *R3+,R0
+       BL   @PUTCH
+       DEC  R4
+       JNE  DFMA1
+       JMP  DSCX
+*
+*  Format TI Radix-16 REAL*4 / REAL*8 (Fw.d, Ew.d, Dw.d) via R16FMT
+*
+DOFMF  MOV  R0,@FMTCOD          'F','E', OR 'D'
+       MOV  R1,@FMTW            WIDTH W
+       MOV  R2,@FMTD            DECIMALS D
+       MOV  @IOVADR,R3          VALUE PTR
+       MOV  @IOVTYP,R4          3=R*4, 4=R*8
+       LI   R5,TMPBUF           OUTPUT BUFFER
+       BL   @R16FMT             CALL TI RADIX-16 DECIMAL FORMATTER (RETURNS LEN IN R1)
+       LI   R3,TMPBUF
+DFMFL  MOV  R1,R1
+       JEQ  DSCX
+       MOVB *R3+,R0
+       BL   @PUTCH
+       DEC  R1
+       JMP  DFMFL
+*
+DSCX   RTWP
+*
+***********************************************************************
+*  FORMAT Scanner: FMTSCN (literals/X/slash only) & FMTNXT (to data desc)
+*
+*  Handles:
+*    '...' or >0D...>0D  quoted literal strings (emitted directly!)
+*    nX                  emit n spaces
+*    /                   flush line & start new line
+*    ,                   separator
+*    nI w / nZ w / nA w / nF w.d / nE w.d / nD w.d   (with repeat counts!)
+*    )                   end of format
+***********************************************************************
+FMTSCN MOV  R11,@FMSV1
+       SETO @FMTONL             STOP AT FIRST DATA DESC OR ')'
+       JMP  FMSLP
+*
+FMTNXT MOV  R11,@FMSV1
+       CLR  @FMTONL
+*  If active repeat count > 0, reuse last descriptor!
+       MOV  @FMTRPT,R0
+       JEQ  FMSLP
+       DEC  @FMTRPT
+       MOV  @FMTLC,R0
+       MOV  @FMTLW,R1
+       MOV  @FMTLD,R2
+       MOV  @FMSV1,R11
+       B    *R11
+*
+FMSLP  MOV  @FMTCUR,R8
+       JEQ  FMSEN0
+FMSLP1 CLR  R0
+       MOVB *R8,R0
+       SWPB R0
+       JEQ  FMSEN0
+       CI   R0,')'              END OF FORMAT?
+       JEQ  FMSEN0
+       CI   R0,','              SKIP COMMAS AND SPACES
+       JEQ  FMSSKP
+       CI   R0,' '
+       JEQ  FMSSKP
+       CI   R0,'/'              NEWLINE RECORD FLUSH
+       JEQ  FMSSLS
+       CI   R0,>000D            BEARD EFAKEQ QUOTE?
+       JEQ  FMSQOT
+       CI   R0,''''             LITERAL ASCII SINGLE QUOTE?
+       JEQ  FMSQOT
+       CI   R0,'('              SKIP NESTED '(' (SIMPLE)
+       JEQ  FMSSKP
+       JMP  FMSRG0
+FMSEN0 B    @FMSEND
+FMSRG0 EQU  $
+*  Optional integer repeat count
+       LI   R7,0                R7 = REPEAT COUNT (0 = NONE SPECIFIED)
+       MOV  R8,R9               SAVE START IN CASE FMTONL NEEDS TO REWIND
+FMSDG  CLR  R0
+       MOVB *R8,R0
+       SWPB R0
+       CI   R0,'0'
+       JL   FMSDDN
+       CI   R0,'9'
+       JH   FMSDDN
+       AI   R0,->0030
+       MOV  R7,R1
+       SLA  R7,2
+       A    R1,R7
+       SLA  R7,1
+       A    R0,R7
+       INC  R8
+       JMP  FMSDG
+FMSDDN CLR  R0
+       MOVB *R8,R0
+       SWPB R0
+       CI   R0,'X'              nX SPACES?
+       JEQ  FMSX
+       CI   R0,'H'              nH HOLLERITH?
+       JEQ  FMSH
+*  Must be a data edit descriptor (I, F, E, D, Z, A, L)!
+       MOV  @FMTONL,R1
+       JEQ  FMSDAT
+*  In FMTSCN (trailing literal scan), stop BEFORE consuming a data descriptor!
+       MOV  R9,@FMTCUR
+       JMP  FMSEND
+*
+FMSSKP INC  R8
+       MOV  R8,@FMTCUR
+       JMP  FMSLP1
+*
+FMSSLS INC  R8
+       MOV  R8,@FMTCUR
+       BL   @FLSLIN
+       JMP  FMSLP
+*
+*  Quoted string literal (delimited by R0 = >0D or ')
+*
+FMSQOT MOV  R0,R6               SAVE DELIMITER
+       INC  R8
+FMSQL1 CLR  R0
+       MOVB *R8+,R0
+       SWPB R0
+       JEQ  FMSQD
+       C    R0,R6               END QUOTE?
+       JEQ  FMSQD
+       SWPB R0
+       BL   @PUTCH
+       JMP  FMSQL1
+FMSQD  MOV  R8,@FMTCUR
+       JMP  FMSLP
+*
+*  nX - emit R7 (default 1) spaces
+*
+FMSX   INC  R8
+       MOV  R8,@FMTCUR
+       MOV  R7,R7
+       JNE  FMSX1
+       LI   R7,1
+FMSX1  LI   R0,>2000
+       BL   @PUTCH
+       DEC  R7
+       JNE  FMSX1
+       JMP  FMSLP
+*
+*  nH - emit R7 literal characters
+*
+FMSH   INC  R8
+FMSH1  MOV  R7,R7
+       JEQ  FMSHD
+       MOVB *R8+,R0
+       BL   @PUTCH
+       DEC  R7
+       JMP  FMSH1
+FMSHD  MOV  R8,@FMTCUR
+       JMP  FMSLP
+*
+*  Data descriptor: R0=letter ('I','Z','A','F','E','D','L'), R7=repeat
+*
+FMSDAT MOV  R0,@FMTLC           SAVE CODE
+       INC  R8                  SKIP LETTER
+*  Parse width W
+       BL   @FMTPNM             R1 = W
+       MOV  R1,@FMTLW
+       CLR  R2                  DEFAULT D = 0
+       CLR  R0
+       MOVB *R8,R0
+       SWPB R0
+       CI   R0,'.'
+       JNE  FMSND
+       INC  R8
+       BL   @FMTPNM             R1 = D
+       MOV  R1,R2
+FMSND  MOV  R2,@FMTLD
+       MOV  R8,@FMTCUR
+       MOV  R7,R7
+       JEQ  FMSNRP
+       DEC  R7                  ONE USED NOW, R7-1 REMAINING
+       MOV  R7,@FMTRPT
+FMSNRP MOV  @FMTLC,R0
+       MOV  @FMTLW,R1
+       MOV  @FMTLD,R2
+       MOV  @FMSV1,R11
+       B    *R11
+*
+FMSEND CLR  R0
+       MOV  @FMSV1,R11
+       B    *R11
+*
+*  FMTPNM - Parse unsigned decimal integer at *R8+ into R1
+*
+FMTPNM CLR  R1
+FMPN1  CLR  R0
+       MOVB *R8,R0
+       SWPB R0
+       CI   R0,'0'
+       JL   FMPND
+       CI   R0,'9'
+       JH   FMPND
+       AI   R0,->0030
+       MOV  R1,R3
+       SLA  R1,2
+       A    R3,R1
+       SLA  R1,1
+       A    R0,R1
+       INC  R8
+       JMP  FMPN1
+FMPND  B    *R11
+*
+***********************************************************************
+*  FMTINT - Format signed 16-bit integer R5 right-justified in width R1
+***********************************************************************
+FMTINT MOV  R11,@FMSV2
+       CLR  R6                  SIGN FLAG (0=+, 1=-)
+       MOV  R5,R5
+       JGT  FMI1
+       JEQ  FMI1
+       SETO R6
+       NEG  R5
+FMI1   LI   R7,TMPBUF+12        BUILD DIGITS BACKWARDS
+       CLR  R8                  DIGIT COUNT
+FMIDLP CLR  R4
+       DIV  @K10,R4             R4=QUOT, R5=REM
+       AI   R5,>0030
+       SWPB R5
+       DEC  R7
+       MOVB R5,*R7
+       INC  R8
+       MOV  R4,R5
+       JNE  FMIDLP
+       MOV  R6,R6
+       JEQ  FMIPAD
+       LI   R0,>2D00            '-'
+       DEC  R7
+       MOVB R0,*R7
+       INC  R8
+FMIPAD MOV  R1,R4               WIDTH W
+       S    R8,R4               LEADING SPACES = W - LEN
+       JLT  FMIERR              OVERFLOW -> FILL '*'
+       JEQ  FMIOUT
+FMISP  LI   R0,>2000
+       BL   @PUTCH
+       DEC  R4
+       JNE  FMISP
+FMIOUT MOVB *R7+,R0
+       BL   @PUTCH
+       DEC  R8
+       JNE  FMIOUT
+       MOV  @FMSV2,R11
+       B    *R11
+FMIERR MOV  R1,R4
+       JLE  FMIEX
+FMIE1  LI   R0,>2A00            '*'
+       BL   @PUTCH
+       DEC  R4
+       JNE  FMIE1
+FMIEX  MOV  @FMSV2,R11
+       B    *R11
+*
+***********************************************************************
+*  FMTHEX - Format 16-bit word R5 as 4 uppercase hex digits in width R1
+***********************************************************************
+FMTHEX MOV  R11,@FMSV2
+       MOV  R1,R4
+       AI   R4,-4
+       JLE  FMHX1
+FMHSP  LI   R0,>2000
+       BL   @PUTCH
+       DEC  R4
+       JNE  FMHSP
+FMHX1  LI   R6,4
+FMHXL  SRC  R5,12
+       MOV  R5,R0
+       ANDI R0,>000F
+       CI   R0,9
+       JLE  FMHXD
+       AI   R0,>0037            'A'-10
+       JMP  FMHXO
+FMHXD  AI   R0,>0030
+FMHXO  SWPB R0
+       BL   @PUTCH
+       DEC  R6
+       JNE  FMHXL
+       MOV  @FMSV2,R11
+       B    *R11
+*
+***********************************************************************
+*  Line buffer & DX10 LUNO SVC helpers
+***********************************************************************
+CLRLIN LI   R0,LINEBF
+       LI   R1,68
+CLRL1  MOV  @KBL2,*R0+
+       DEC  R1
+       JNE  CLRL1
+       CLR  @RTLEN
+       B    *R11
+*
+*  PUTCH - append high byte of R0 to LINEBF (up to 136 chars; supports 133-col printers)
+*
+PUTCH  MOV  @RTLEN,R9
+       CI   R9,136
+       JHE  PUTCX
+       MOVB R0,@LINEBF(R9)
+       INC  @RTLEN
+PUTCX  B    *R11
+*
+*  FLSLIN - Write LINEBF to current IOUNIT via DX10 WRITE ASCII (>0B)
+*
+FLSLIN MOV  R11,@FMSV3
+       MOV  @IOUNIT,R6
+       ANDI R6,>000F
+       MOV  R6,R5
+       SLA  R5,1
+       MOV  @RTUNIT(R5),R0
+       JEQ  FLSLD               UNIT NOT OPEN -> SKIP
+       MOV  @RTLEN,R3
+       JNE  FLSL1
+       LI   R3,1                WRITE 1 BLANK FOR EMPTY LINE
+FLSL1  BL   @CLRRTB
+       MOV  R6,R2
+       AI   R2,DXWRAS+>20       WRITE ASCII (>0B) | LUNO (>20 + unit)
+       MOV  R2,@RTIOB+2
+       LI   R0,>0001            BLANK ADJUSTMENT
+       MOV  R0,@RTIOB+4
+       LI   R0,LINEBF
+       MOV  R0,@RTIOB+6
+       MOV  R3,@RTIOB+10
+       XOP  @RTIOB,15
+FLSLD  BL   @CLRLIN
+       MOV  @FMSV3,R11
+       B    *R11
+*
+*  RTOPEN - Open FORTRAN unit R6 (0..15) on DX10 LUNO >20+R6 if not open
+*
+RTOPEN MOV  R11,@FMSV4
+       ANDI R6,>000F
+       MOV  R6,R5
+       SLA  R5,1
+       MOV  @RTUNIT(R5),R0
+       JNE  RTOPD               ALREADY OPEN
+       BL   @CLRRTB
+       MOV  R6,R2
+       AI   R2,DXOPEN+>20       OPEN (>00) | LUNO (>20 + unit)
+       MOV  R2,@RTIOB+2
+       XOP  @RTIOB,15
+       MOVB @RTIOB+4,R0
+       ANDI R0,>4000            ERROR?
+       JNE  RTOPD               UNASSIGNED -> LEAVE 0
+       LI   R0,1
+       MOV  R0,@RTUNIT(R5)
+RTOPD  MOV  @FMSV4,R11
+       B    *R11
+*
+*  RTCLOS - Close FORTRAN unit R6 (0..15) with Write-EOF (>02) if open
+*
+RTCLOS MOV  R11,@FMSV4
+       ANDI R6,>000F
+       MOV  R6,R5
+       SLA  R5,1
+       MOV  @RTUNIT(R5),R0
+       JEQ  RTCLD
+       CLR  @RTUNIT(R5)
+       BL   @CLRRTB
+       MOV  R6,R2
+       AI   R2,DXCLEO+>20       CLOSE + WRITE EOF (>02) | LUNO
+       MOV  R2,@RTIOB+2
+       XOP  @RTIOB,15
+RTCLD  MOV  @FMSV4,R11
+       B    *R11
+*
+CLRRTB LI   R0,RTIOB
+       LI   R12,8
+CLRRB1 CLR  *R0+
+       DEC  R12
+       JNE  CLRRB1
+       B    *R11
+*
+*  Read-only constants in PSEG
+*
+KBIT0  DATA >0001
+K10    DATA 10
+KBL2   TEXT '  '
+KLPAR  TEXT '('
+       EVEN
+*
+*  Task-private DSEG for FTNRT
+*
+       DSEG
+RTWSP  BSS  32                  F$XPRE / STOP$ WORKSPACE
+RTEOP  BSS  2                   DX10 END OF PROGRAM SVC BLOCK (RW)
+IOWSP  BSS  32                  F$EXCT BLWP WORKSPACE
+RTIOB  BSS  16                  DX10 I/O SVC CALL BLOCK
+RTUNIT BSS  32                  16 UNIT OPEN FLAGS (0..15)
+IOFLAG BSS  2                   READ(0) / WRITE(>8000)
+IOUNIT BSS  2                   CURRENT FORTRAN UNIT #
+FMTPTR BSS  2                   START OF FORMAT STRING
+FMTCUR BSS  2                   CURRENT FORMAT SCAN CURSOR
+IOENDL BSS  2                   END= LABEL
+IOERRL BSS  2                   ERR= LABEL
+IORECN BSS  2                   REC= NUMBER
+IOSTAT BSS  2                   IOSTAT= ADDRESS
+IOVADR BSS  2                   CURRENT SCALAR VALUE ADDRESS
+IOVTYP BSS  2                   CURRENT SCALAR TYPE (0..7)
+FMTRPT BSS  2                   ACTIVE FORMAT REPEAT COUNT
+FMTPOS BSS  2
+FMTONL BSS  2                   1=FMTSCN (LITERALS ONLY), 0=FMTNXT
+FMTLC  BSS  2                   LAST FORMAT CODE
+FMTLW  BSS  2                   LAST FORMAT WIDTH
+FMTLD  BSS  2                   LAST FORMAT DECIMALS
+FMTCOD BSS  2                   PASSED TO R16FMT
+FMTW   BSS  2
+FMTD   BSS  2
+RTLEN  BSS  2                   CURRENT LINE LENGTH
+FMSV1  BSS  2
+FMSV2  BSS  2
+FMSV3  BSS  2
+FMSV4  BSS  2
+LINEBF BSS  136                 WORD-ALIGNED OUTPUT RECORD BUFFER (133-COL+PAD)
+TMPBUF BSS  36                  DIGIT/FLOAT FORMAT SCRATCH BUFFER
+       DEND
+       END

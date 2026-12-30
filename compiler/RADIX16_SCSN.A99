@@ -1,0 +1,437 @@
+*
+*  RADIX16_SCSN.A99 - TI-990 Radix-16 REAL*4 / REAL*8 ASCII-to-float parser
+*
+*  Replaces Beard's radix-100 SCSN routine in FORTRAN1 (and reusable in FTNRT).
+*  TI Model 990 FORTRAN Manual (946260-9701, pp. 2-7..2-9) & DNOS F78 1.3.0:
+*    - Sign-magnitude: bit 0 (>8000) = sign (0=pos, 1=neg)
+*    - Excess-64 (>40) 7-bit hexadecimal exponent in bits 1..7 (>7F00)
+*    - Normalized hex fraction: 24 bits (REAL*4) or 56 bits (REAL*8)
+*    - Zero is all-zero words (>0000 >0000 ...), never negative zero
+*    - Round-to-nearest on bit 24 (REAL*4) / bit 56 (REAL*8)
+*    - Overflow (hex_exp >= 128) returns R1=1 (NE); underflow (< 0) yields 0.0
+*
+*  Caller contract (via BLWP @SCSN using workspace IOTWSP):
+*    IN : RESSTR+2 = NUL-terminated ASCII decimal string
+*         FSINGL   = nonzero for REAL*4, zero for REAL*8
+*    OUT: FAC..FAC+6 = 4-word TI radix-16 result (REAL*4 has FAC+4..6 = 0)
+*         Caller ST EQ set (R1=0) on success; NE set (R1=1) on error/overflow
+*
+SCSN	EQU  $
+	DATA IOTWSP
+	DATA ECSN
+*
+ECSN	EQU  $
+	LI   R5,FAC
+	CLR  *R5+
+	CLR  *R5+
+	CLR  *R5+
+	CLR  *R5+
+	CLR  *R5		CLEAR 5 WORDS (FAC..FAC+8)
+*  R0..R3 = 64-bit unsigned mantissa M
+	CLR  R0
+	CLR  R1
+	CLR  R2
+	CLR  R3
+	CLR  R5			R5 = dec_exp (signed)
+	CLR  R7			R7 = significant digit count
+	CLR  R9			R9 bit 0: dot seen, bit 1: negative sign
+	LI   R6,RESSTR+2	STRING START
+*  Optional leading sign
+	CLR  R8
+	MOVB *R6,R8
+	SWPB R8
+	CI   R8,>002B		'+'
+	JEQ  R16SKP
+	CI   R8,>002D		'-'
+	JNE  R16DLP
+	ORI  R9,2		NEGATIVE FLAG
+R16SKP	INC  R6
+*  Scan integer & fractional digits
+R16DLP	CLR  R8
+	MOVB *R6+,R8
+	SWPB R8
+	CI   R8,>002E		'.'
+	JNE  R16CKD
+	ORI  R9,1		SEEN DOT
+	JMP  R16DLP
+R16CKD	CI   R8,>0030		< '0'?
+	JL   R16EXP
+	CI   R8,>0039		> '9'?
+	JH   R16EXP
+	AI   R8,->0030		DIGIT 0..9
+*  Skip leading zeros before first nonzero digit
+	MOV  R7,R7
+	JNE  R16DIG
+	MOV  R8,R8
+	JNE  R16DIG
+	MOV  R9,R4
+	ANDI R4,1		AFTER DOT?
+	JEQ  R16DLP
+	DEC  R5			LEADING ZERO AFTER DOT -> dec_exp--
+	JMP  R16DLP
+R16DIG	CI   R7,18		UP TO 18 SIGNIFICANT DIGITS (< 2^60)
+	JHE  R16OVD
+	INC  R7
+	MOV  R9,R4
+	ANDI R4,1
+	JEQ  R16M10
+	DEC  R5			FRACTIONAL DIGIT -> dec_exp--
+*  Exact 64-bit M = M*10 + digit (R8), guaranteed < 10^18 < 2^60
+R16M10	BL   @R16X10		M = M * 10
+	A    R8,R3
+	JNC  R16DLP
+	INC  R2
+	JNC  R16DLP
+	INC  R1
+	JNC  R16DLP
+	INC  R0
+	JMP  R16DLP
+R16OVD	MOV  R9,R4
+	ANDI R4,1
+	JNE  R16DLP		EXTRA FRAC DIGITS IGNORED
+	INC  R5			EXTRA INT DIGIT -> dec_exp++
+	JMP  R16DLP
+*  Check for E / D exponent
+R16EXP	CI   R8,>0045		'E'
+	JEQ  R16EP1
+	CI   R8,>0044		'D'
+	JEQ  R16EP1
+	JMP  R16CON
+R16EP1	CLR  R10		R10 = exp sign (0=+, -1=-)
+	CLR  R8
+	MOVB *R6+,R8
+	SWPB R8
+	CI   R8,>002B		'+'
+	JEQ  R16EP2
+	CI   R8,>002D		'-'
+	JNE  R16EP3
+	SETO R10
+R16EP2	CLR  R8
+	MOVB *R6+,R8
+	SWPB R8
+R16EP3	CLR  R4			R4 = unsigned exp value
+	CLR  R12		R12 = exp digit count
+R16ELP	CI   R8,>0030
+	JL   R16EDN
+	CI   R8,>0039
+	JH   R16EDN
+	AI   R8,->0030
+	CI   R4,3000		PREVENT OVERFLOW
+	JH   R16OV1
+	MOV  R4,R11		R11 = R4
+	SLA  R4,2		4*R4
+	A    R11,R4		5*R4
+	SLA  R4,1		10*R4
+	A    R8,R4		10*R4 + digit
+	INC  R12		exp digit count++
+	CLR  R8
+	MOVB *R6+,R8
+	SWPB R8
+	JMP  R16ELP
+R16OV1	B    @R16ERR
+R16EDN	MOV  R12,R12
+	JEQ  R16OV1		NO EXPONENT DIGITS
+	MOV  R10,R10
+	JEQ  R16EPA
+	NEG  R4
+R16EPA	A    R4,R5		dec_exp += exp
+*  If mantissa == 0, return 0.0
+R16CON	MOV  R7,R7
+	JNE  R16NZ
+	B    @R16OK
+*  Check extreme decimal exponent bounds (|dec_exp| > 100 -> ovf/udf)
+R16NZ	CI   R5,100
+	JGT  R16OV1
+	CI   R5,-100
+	JLT  R16UDF
+*  Normalize M left so bit 63 (R0 & >8000) is 1; R4 = bin_exp = 64
+	LI   R4,64
+	BL   @R16NRM
+*  Scale by 10^dec_exp while keeping M normalized at 60..64 bits
+R16SCL	MOV  R5,R5
+	JEQ  R16HEX
+	JLT  R16SDV
+*  dec_exp > 0: shift M right 4 bits (rounded), bin_exp += 4, M *= 10, norm
+	LI   R12,8
+	A    R12,R3		ROUND HALF UP BEFORE >> 4
+	JNC  R16SR0
+	INC  R2
+	JNC  R16SR0
+	INC  R1
+	JNC  R16SR0
+	INC  R0
+	JNC  R16SR0
+*  Carry out of bit 63 -> shift right 1 more, bin_exp++
+	BL   @R16SR1
+	ORI  R0,>8000
+	INC  R4
+R16SR0	BL   @R16SR4		SHIFT RIGHT 4 BITS
+	AI   R4,4
+	BL   @R16X10		M *= 10
+	BL   @R16NRM		RE-NORMALIZE
+	DEC  R5
+	JMP  R16SCL
+*  dec_exp < 0: 80-bit exact divide M by 10 -> re-normalize
+R16SDV	BL   @R16D10
+	INC  R5
+	JMP  R16SCL
+*  Align binary exponent R4 to multiple of 4 (TI radix-16 hex digit boundary)
+R16HEX	MOV  R4,R8
+	ANDI R8,3		r = bin_exp & 3
+	JEQ  R16H0
+	LI   R12,4
+	S    R8,R12		shift = 4 - r (1..3)
+	A    R12,R4		bin_exp += shift (now multiple of 4)
+R16HSH	BL   @R16SR1
+	DEC  R12
+	JNE  R16HSH
+*  Compute hex_exp = (bin_exp >> 2) + 64
+R16H0	SRA  R4,2
+	AI   R4,64		R4 = biased hex exponent
+*  Round to 24 bits (REAL*4) or 56 bits (REAL*8)
+	MOV  @FSINGL,R8
+	JEQ  R16RDD
+*  REAL*4 rounding: bit 24 is bit 7 of byte 3 = bit 7 (>0080) of R1!
+	AI   R1,>0080
+	JNC  R16R4C
+	INC  R0
+	JNC  R16R4C
+*  Mantissa carry out -> M = >1000 0000 ..., hex_exp++
+	LI   R0,>1000
+	CLR  R1
+	INC  R4
+R16R4C	ANDI R1,>FF00		TRUNCATE TO 24 BITS
+	CLR  R2
+	CLR  R3
+	JMP  R16CHK
+*  REAL*8 rounding: bit 56 is bit 7 (>0080) of R3!
+R16RDD	AI   R3,>0080
+	JNC  R16R8C
+	INC  R2
+	JNC  R16R8C
+	INC  R1
+	JNC  R16R8C
+	INC  R0
+	JNC  R16R8C
+	LI   R0,>1000
+	CLR  R1
+	CLR  R2
+	CLR  R3
+	INC  R4
+R16R8C	ANDI R3,>FF00		TRUNCATE TO 56 BITS
+*  Check biased hex exponent bounds [0..127]
+R16CHK	MOV  R4,R4
+	JLT  R16UDF		UNDERFLOW -> 0.0
+	CI   R4,128
+	JHE  R16ERR		OVERFLOW -> ERROR
+*  Pack sign + 7-bit hex_exp into high byte of FAC, and 56-bit M shifted >> 8
+*  FAC+0 = (sign|exp)<<8 | (R0>>8)
+*  FAC+2 = (R0<<8) | (R1>>8)
+*  FAC+4 = (R1<<8) | (R2>>8)
+*  FAC+6 = (R2<<8) | (R3>>8)
+	MOV  R9,R8
+	ANDI R8,2		NEGATIVE?
+	JEQ  R16POS
+	ORI  R4,>0080		SET SIGN BIT
+R16POS	SLA  R4,8		HIGH BYTE = SIGN|EXP
+	MOV  R0,R8
+	SRL  R8,8		LOW BYTE = TOP 8 BITS OF FRAC
+	SOC  R8,R4
+	MOV  R4,@FAC
+*  Word 1
+	MOV  R0,R4
+	SLA  R4,8
+	MOV  R1,R8
+	SRL  R8,8
+	SOC  R8,R4
+	MOV  R4,@FAC+2
+*  Word 2
+	MOV  R1,R4
+	SLA  R4,8
+	MOV  R2,R8
+	SRL  R8,8
+	SOC  R8,R4
+	MOV  R4,@FAC+4
+*  Word 3
+	MOV  R2,R4
+	SLA  R4,8
+	MOV  R3,R8
+	SRL  R8,8
+	SOC  R8,R4
+	MOV  R4,@FAC+6
+	JMP  R16OK
+*
+R16UDF	LI   R5,FAC
+	CLR  *R5+
+	CLR  *R5+
+	CLR  *R5+
+	CLR  *R5
+R16OK	CLR  R1			SUCCESS (EQ)
+	JMP  R16RET
+R16ERR	LI   R1,1		ERROR (NE)
+R16RET	MOV  R1,R1
+	STST R15
+	RTWP
+*
+*  R16NRM - Normalize 64-bit M (R0..R3) left until bit 63 (R0<0) is 1,
+*           decrementing R4 (bin_exp) for each left shift.
+*
+R16NRM	MOV  R0,R0
+	JLT  R16NRD		BIT 63 ALREADY SET
+	SLA  R0,1
+	SLA  R1,1
+	JNC  R16N1
+	INC  R0
+R16N1	SLA  R2,1
+	JNC  R16N2
+	INC  R1
+R16N2	SLA  R3,1
+	JNC  R16N3
+	INC  R2
+R16N3	DEC  R4
+	JMP  R16NRM
+R16NRD	B    *R11
+*
+*  R16SR1 - Logical shift right 1 bit of 64-bit M (R0..R3)
+*
+R16SR1	SRL  R3,1
+	SRL  R2,1
+	JNC  R16S1A
+	ORI  R3,>8000
+R16S1A	SRL  R1,1
+	JNC  R16S1B
+	ORI  R2,>8000
+R16S1B	SRL  R0,1
+	JNC  R16S1C
+	ORI  R1,>8000
+R16S1C	B    *R11
+*
+*  R16SR4 - Logical shift right 4 bits of 64-bit M (R0..R3)
+*
+R16SR4	MOV  R11,R10
+	BL   @R16SR1
+	BL   @R16SR1
+	BL   @R16SR1
+	BL   @R16SR1
+	B    *R10
+*
+*  R16SL1 - Shift left 1 bit of 64-bit M (R0..R3)
+*
+R16SL1	SLA  R0,1
+	SLA  R1,1
+	JNC  R16L1A
+	INC  R0
+R16L1A	SLA  R2,1
+	JNC  R16L1B
+	INC  R1
+R16L1B	SLA  R3,1
+	JNC  R16L1C
+	INC  R2
+R16L1C	B    *R11
+*
+*  R16X10 - Exact 64-bit M = M * 10 (uses FAC..FAC+6 as scratch for 2*M)
+*
+R16X10	MOV  R11,R10
+	BL   @R16SL1		M = 2*M
+	MOV  R0,@FAC		SAVE 2*M IN FAC..FAC+6
+	MOV  R1,@FAC+2
+	MOV  R2,@FAC+4
+	MOV  R3,@FAC+6
+	BL   @R16SL1		4*M
+	BL   @R16SL1		8*M
+*  Add saved 2*M to 8*M
+	A    @FAC+6,R3
+	JNC  R16A2
+	INC  R2
+	JNC  R16A2
+	INC  R1
+	JNC  R16A2
+	INC  R0
+R16A2	A    @FAC+4,R2
+	JNC  R16A1
+	INC  R1
+	JNC  R16A1
+	INC  R0
+R16A1	A    @FAC+2,R1
+	JNC  R16A0
+	INC  R0
+R16A0	A    @FAC,R0
+	B    *R10
+*
+*  R16D10 - 80-bit exact divide of normalized M (R0..R3) by 10,
+*           then re-normalize left pulling bits from guard word Q4!
+*           Uses FAC..FAC+8 as temp. Preserves R4 (updated), R5, R6, R7, R9.
+*
+R16D10	MOV  R11,@FAC+8		SAVE RETURN
+	MOV  R4,@FAC		SAVE bin_exp
+	MOV  R5,@FAC+2		SAVE dec_exp
+	MOV  R6,@FAC+4		SAVE string ptr
+	MOV  R7,@FAC+6		SAVE digit cnt
+	LI   R12,10		DIVISOR = 10
+*  Word 0: (0, R0) / 10 -> Q0=R4, rem0=R5
+	CLR  R4
+	MOV  R0,R5
+	DIV  R12,R4
+	MOV  R4,R0		R0 = Q0
+*  Word 1: (rem0, R1) / 10 -> Q1=R4, rem1=R5
+	MOV  R5,R4
+	MOV  R1,R5
+	DIV  R12,R4
+	MOV  R4,R1		R1 = Q1
+*  Word 2: (rem1, R2) / 10 -> Q2=R4, rem2=R5
+	MOV  R5,R4
+	MOV  R2,R5
+	DIV  R12,R4
+	MOV  R4,R2		R2 = Q2
+*  Word 3: (rem2, R3) / 10 -> Q3=R4, rem3=R5
+	MOV  R5,R4
+	MOV  R3,R5
+	DIV  R12,R4
+	MOV  R4,R3		R3 = Q3
+*  Word 4 (guard): (rem3, 0) / 10 -> Q4=R4 (top 16 fractional bits!)
+	MOV  R5,R4
+	CLR  R5
+	DIV  R12,R4
+	MOV  R4,R8		R8 = Q4 (guard bits)
+*  Restore R4..R7
+	MOV  @FAC,R4
+	MOV  @FAC+2,R5
+	MOV  @FAC+4,R6
+	MOV  @FAC+6,R7
+*  Normalize 80-bit (R0..R3, R8) left until R0 < 0, decrementing R4
+R16DNL	MOV  R0,R0
+	JLT  R16DND
+	SLA  R0,1
+	SLA  R1,1
+	JNC  R16D1
+	INC  R0
+R16D1	SLA  R2,1
+	JNC  R16D2
+	INC  R1
+R16D2	SLA  R3,1
+	JNC  R16D3
+	INC  R2
+R16D3	SLA  R8,1
+	JNC  R16D4
+	INC  R3
+R16D4	DEC  R4
+	JMP  R16DNL
+*  Round 64-bit M using top bit of remaining guard word R8
+R16DND	MOV  R8,R8
+	JGT  R16DNR
+	JEQ  R16DNR
+	INC  R3
+	JNC  R16DNR
+	INC  R2
+	JNC  R16DNR
+	INC  R1
+	JNC  R16DNR
+	INC  R0
+	JNC  R16DNR
+	BL   @R16SR1
+	ORI  R0,>8000
+	INC  R4
+R16DNR	MOV  @FAC+8,R11
+	B    *R11
+*
+R16K10	DATA 10

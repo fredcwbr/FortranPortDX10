@@ -1,0 +1,44 @@
+      PROGRAM MANDEL
+      INTEGER ROW(133),PAL(10)
+      INTEGER IX,IY,IT,IDX
+      REAL CR,CI,ZR,ZI,ZRR,ZII,ZT,DX,DY,XMIN,YMAX
+      PAL(1)=8224
+      PAL(2)=11808
+      PAL(3)=14880
+      PAL(4)=11552
+      PAL(5)=15648
+      PAL(6)=11040
+      PAL(7)=10784
+      PAL(8)=9504
+      PAL(9)=8992
+      PAL(10)=16416
+      XMIN=-2.0
+      YMAX=1.5
+      DX=3.0/132.0
+      DY=3.0/132.0
+      DO 50 IY=0,132
+      CI=YMAX-DY*FLOAT(IY)
+      DO 40 IX=0,132
+      CR=XMIN+DX*FLOAT(IX)
+      ZR=0.0
+      ZI=0.0
+      IDX=10
+      DO 20 IT=1,20
+      ZRR=ZR*ZR
+      ZII=ZI*ZI
+      IF (ZRR+ZII.GT.4.0) GOTO 30
+      ZT=2.0*ZR*ZI+CI
+      ZR=ZRR-ZII+CR
+      ZI=ZT
+   20 CONTINUE
+      GOTO 35
+   30 IDX=(IT+1)/2
+      IF (IDX.LT.1) IDX=1
+      IF (IDX.GT.9) IDX=9
+   35 ROW(IX+1)=PAL(IDX)
+   40 CONTINUE
+      WRITE (*,100) (ROW(IX),IX=1,133)
+   50 CONTINUE
+  100 FORMAT (133A1)
+      STOP
+      END

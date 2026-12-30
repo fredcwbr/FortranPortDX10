@@ -1,0 +1,5 @@
+      SUBROUTINE PLUS(A,B)
+      INTEGER A,B
+      B=A+5
+      RETURN
+      END

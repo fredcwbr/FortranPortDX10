@@ -1,0 +1,12 @@
+*
+*  DX10FORT.EQ9 - DX10 native compiler assembly parameters
+*
+*  GENEVE=1 selects CPU-RAM FORTRAN2/command-line architecture (no TI-99 VDP).
+*  DX10=1 replaces all Geneve XOPs, fixed addresses (>8A00/>F140/>F000),
+*  TMS9995-only opcodes, radix-100 SCSN, CALL$ ABI, and binary object writer
+*  with native DX10 PSEG/DSEG/CSEG, TI Appendix B ABI, XMA source output,
+*  and TI radix-16 constant encoding.
+*
+GENEVE	EQU	1		; CPU-RAM path (no TI-99/4A VDP)
+DX10	EQU	1		; Native TI-990/10A DX10 target
+TMS9995	EQU	0		; TI-990/10A has TMS9900 ISA (no DIVS/MPYS)

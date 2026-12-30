@@ -1,0 +1,745 @@
+diff --git a/a99/Build/a99.h b/a99/Build/a99.h
+index 4dd59e7..4c37bea 100644
+--- a/a99/Build/a99.h
++++ b/a99/Build/a99.h
+@@ -36,6 +36,8 @@
+ #define ABSTYP 1                    /* Absolute value type */
+ #define REFTYP 2                    /* Reference symbol type */
+ #define RELTYP 3                    /* Relative symbol type */
++#define DSEGTYP 4                   /* DSEG relative symbol type */
++#define CSEGTYP 5                   /* CSEG relative symbol type */
+ 
+ #ifdef MAIN
+ 
+@@ -79,6 +81,11 @@ int alineno,                /* current line # in file */
+     relflag,                /* generating relative object or not */
+     extended,               /* Extended Assembler or not */
+     xopcode,                /* X opcode for segmented loader */
++    xmaout,                 /* Emit native XMA assembly source (-pa) */
++    segmode,                /* 0=PSEG, 1=DSEG, 2=CSEG */
++    seg_loc[3],             /* saved location counter per segment */
++    seg_max[3],             /* high-water byte size per segment */
++    lastref_idx,            /* last REFTYP symbol index seen by eval() */
+     symval[MAXVAL+2],       /* values of regular symbols */
+     symtyp[MAXVAL+2],       /* symbol table type of symbol */
+     symind[MAXVAL+2];       /* index into symt */
+@@ -97,6 +104,7 @@ char buff[80],              /* working buffer */
+     p2estr[MAXERRC+4],      /* holds cumulative error string */
+     symt[MAXSYM+10],        /* regular symbol table */
+     titl[MAXTITL+1],        /* comment string holds title line */
++    csegname[9],            /* CSEG segment name */
+     tok[MAXTOK+1];          /* holds current token various places - temp */
+                             /* 1-14-88 increased tok[] by 1 for null???*/
+ 
+@@ -143,6 +151,11 @@ extern int alineno,         /* current line # in file */
+     relflag,                /* generating relative object code or not */
+     extended,               /* extended assembler compatibility */
+     xopcode,                /* X opcode for segmented loader */
++    xmaout,                 /* Emit native XMA assembly source (-pa) */
++    segmode,                /* 0=PSEG, 1=DSEG, 2=CSEG */
++    seg_loc[3],             /* saved location counter per segment */
++    seg_max[3],             /* high-water byte size per segment */
++    lastref_idx,            /* last REFTYP symbol index seen by eval() */
+     symval[MAXVAL+2],       /* values of regular symbols */
+     symtyp[MAXVAL+2],       /* symbol table type of symbol */
+     symind[MAXVAL+2];       /* index into symt */
+@@ -161,6 +174,7 @@ extern char buff[80],       /* working buffer */
+     p2estr[MAXERRC+4],      /* holds cumulative error string */
+     symt[MAXSYM+10],        /* regular symbol table */
+     titl[MAXTITL+1],        /* comment string holds title line */
++    csegname[9],            /* CSEG segment name */
+     tok[MAXTOK+1];          /* holds current token various places - temp */
+                             /* 1-14-88 increased tok[] by 1 for null???*/
+ 
+diff --git a/a99/Build/a99main.c b/a99/Build/a99main.c
+index 64a2baa..0ba906e 100644
+--- a/a99/Build/a99main.c
++++ b/a99/Build/a99main.c
+@@ -187,6 +187,7 @@ char buff[80];
+     compobj = FALSE;    /* do not compress object code      */
+     extended  = FALSE;  /* Extended Assembler               */
+     xopcode = FALSE;    /* generate segmented X opcodes     */
++    xmaout = FALSE;     /* emit native XMA assembly (-pa)   */
+ 
+     /*  Parse each argument in the command string */
+ 
+@@ -234,6 +235,9 @@ char buff[80];
+                     else if (buff[iptr] == 'x' || buff[iptr] == 'X' ){
+                         xopcode   = TRUE;
+                         }
++                    else if (buff[iptr] == 'a' || buff[iptr] == 'A' ){
++                        xmaout    = TRUE;
++                        }
+                     else{                        
+                         printf("Unrecognized Parameter %c\n",buff[iptr]);
+                         errstm = TRUE;
+diff --git a/a99/Build/a99pass1.c b/a99/Build/a99pass1.c
+index 300e7fa..6ca4c67 100644
+--- a/a99/Build/a99pass1.c
++++ b/a99/Build/a99pass1.c
+@@ -3,8 +3,196 @@
+                     object code routines.                                  */
+ 
+ #include <stdio.h>
++#include <string.h>
+ #include "a99.h"
+ 
++/* Native XMA assembly output buffers (-pa mode only; .x99 mode untouched) */
++#define XMA_MAXW 32768
++#define XMA_MAXDEF 256
++static uint16_t xma_word[2][XMA_MAXW];
++static uint8_t  xma_tag[2][XMA_MAXW];
++static uint16_t xma_ref[2][XMA_MAXW];
++static uint8_t  xma_used[2][XMA_MAXW];
++static struct { char name[32]; int val; int typ; } xma_defs[XMA_MAXDEF];
++static int xma_ndef = 0;
++static uint8_t xma_ref_used[MAXVAL + 2];
++
++void xma_init(void)
++{
++    int s;
++    segmode = 0;
++    for (s = 0; s < 3; s++) { seg_loc[s] = 0; seg_max[s] = 0; }
++    csegname[0] = 0;
++    lastref_idx = 0;
++    xma_ndef = 0;
++    memset(xma_word, 0, sizeof(xma_word));
++    memset(xma_tag, 0, sizeof(xma_tag));
++    memset(xma_ref, 0, sizeof(xma_ref));
++    memset(xma_used, 0, sizeof(xma_used));
++    memset(xma_ref_used, 0, sizeof(xma_ref_used));
++}
++
++void xma_switch_seg(int newseg)
++{
++    if (passnr != 1 && objhel) {
++        emitbyte(loc, 0);
++    }
++    seg_loc[segmode] = loc;
++    if (loc > seg_max[segmode]) seg_max[segmode] = loc;
++    segmode = newseg;
++    loc = seg_loc[segmode];
++    relflag = TRUE;
++    genobject = (segmode != 2);
++    oboldl = -1;
++}
++
++static void xma_record_word(int eloc, int val, int kind, int refidx)
++{
++    int idx;
++    if (!xmaout || segmode > 1) return;
++    if (eloc < 0 || eloc >= XMA_MAXW * 2) return;
++    idx = eloc >> 1;
++    xma_word[segmode][idx] = (uint16_t)(val & 0xffff);
++    xma_tag[segmode][idx] = (uint8_t)kind;
++    xma_ref[segmode][idx] = (uint16_t)((kind == REFTYP) ? refidx : 0);
++    xma_used[segmode][idx] = 1;
++    if (kind == REFTYP && refidx > 0 && refidx <= MAXVAL) {
++        xma_ref_used[refidx] = 1;
++    }
++    if (eloc + 2 > seg_max[segmode]) seg_max[segmode] = eloc + 2;
++}
++
++static void xma_record_byte(int eloc, int bval)
++{
++    int idx;
++    if (!xmaout || segmode > 1) return;
++    if (eloc < 0 || eloc >= XMA_MAXW * 2) return;
++    idx = eloc >> 1;
++    if (!xma_used[segmode][idx]) {
++        xma_word[segmode][idx] = 0;
++        xma_tag[segmode][idx] = ABSTYP;
++        xma_ref[segmode][idx] = 0;
++        xma_used[segmode][idx] = 1;
++    }
++    if (eloc & 1) {
++        xma_word[segmode][idx] = (uint16_t)((xma_word[segmode][idx] & 0xff00) | (bval & 0xff));
++    } else {
++        xma_word[segmode][idx] = (uint16_t)((xma_word[segmode][idx] & 0x00ff) | ((bval & 0xff) << 8));
++    }
++    if (eloc + 1 > seg_max[segmode]) seg_max[segmode] = eloc + 1;
++}
++
++void xma_def(char *name, int val, int typ)
++{
++    int i;
++    if (!xmaout || xma_ndef >= XMA_MAXDEF) return;
++    for (i = 0; i < 31 && name[i]; i++) xma_defs[xma_ndef].name[i] = (char)cupper(name[i]);
++    xma_defs[xma_ndef].name[i] = 0;
++    xma_defs[xma_ndef].val = val & 0xffff;
++    xma_defs[xma_ndef].typ = typ;
++    xma_ndef++;
++}
++
++static void xma_emit_seg(int seg, const char *base_lbl, int maxbytes)
++{
++    int nwords = (maxbytes + 1) >> 1;
++    int i = 0;
++    while (i < nwords) {
++        if (!xma_used[seg][i]) {
++            int j = i;
++            while (j < nwords && !xma_used[seg][j]) j++;
++            fprintf(chobj, "       BSS  >%04X\n", (j - i) * 2);
++            i = j;
++            continue;
++        }
++        {
++            char linebuf[80];
++            int col = 0, cnt = 0;
++            strcpy(linebuf, "       DATA ");
++            col = 12;
++            while (i < nwords && xma_used[seg][i] && cnt < 4) {
++                char item[40];
++                int t = xma_tag[seg][i];
++                uint16_t w = xma_word[seg][i];
++                if (t == RELTYP) {
++                    sprintf(item, "P0+>%04X", w);
++                } else if (t == DSEGTYP) {
++                    sprintf(item, "D0+>%04X", w);
++                } else if (t == CSEGTYP) {
++                    sprintf(item, "F5+>%04X", w);
++                } else if (t == REFTYP && xma_ref[seg][i] > 0) {
++                    sprintf(item, "%s", &symt[symind[xma_ref[seg][i]]]);
++                } else {
++                    sprintf(item, ">%04X", w);
++                }
++                if (cnt > 0 && col + 1 + strlen(item) > 70) break;
++                if (cnt > 0) { linebuf[col++] = ','; linebuf[col] = 0; }
++                strcpy(&linebuf[col], item);
++                col += strlen(item);
++                cnt++;
++                i++;
++            }
++            (void)base_lbl;
++            fprintf(chobj, "%s\n", linebuf);
++        }
++    }
++}
++
++void xma_write(void)
++{
++    int i;
++    char idttrim[9];
++    if (!objon || !chobj) return;
++    if (loc > seg_max[segmode]) seg_max[segmode] = loc;
++    for (i = 0; i < 8; i++) idttrim[i] = idt[i];
++    idttrim[8] = 0;
++    for (i = 7; i >= 0 && idttrim[i] == ' '; i--) idttrim[i] = 0;
++    if (idttrim[0] == 0) strcpy(idttrim, "MODULE");
++    fprintf(chobj, "       IDT  '%s'\n", idttrim);
++    for (i = 0; i < xma_ndef; i++) {
++        fprintf(chobj, "       DEF  %s\n", xma_defs[i].name);
++    }
++    for (i = 1; i <= MAXVAL; i++) {
++        if (symind[i] && symtyp[i] == REFTYP && xma_ref_used[i]) {
++            fprintf(chobj, "       REF  %s\n", &symt[symind[i]]);
++        }
++    }
++    fprintf(chobj, "       PSEG\n");
++    fprintf(chobj, "P0     EQU  $\n");
++    for (i = 0; i < xma_ndef; i++) {
++        if (xma_defs[i].typ == RELTYP) {
++            fprintf(chobj, "%-6s EQU  P0+>%04X\n", xma_defs[i].name, xma_defs[i].val);
++        } else if (xma_defs[i].typ == ABSTYP) {
++            fprintf(chobj, "%-6s EQU  >%04X\n", xma_defs[i].name, xma_defs[i].val);
++        }
++    }
++    xma_emit_seg(0, "P0", seg_max[0]);
++    if (seg_max[1] > 0) {
++        fprintf(chobj, "       DSEG\n");
++        fprintf(chobj, "D0     EQU  $\n");
++        for (i = 0; i < xma_ndef; i++) {
++            if (xma_defs[i].typ == DSEGTYP) {
++                fprintf(chobj, "%-6s EQU  D0+>%04X\n", xma_defs[i].name, xma_defs[i].val);
++            }
++        }
++        xma_emit_seg(1, "D0", seg_max[1]);
++        fprintf(chobj, "       DEND\n");
++    }
++    if (seg_max[2] > 0) {
++        int csz = (seg_max[2] + 1) & ~1;
++        fprintf(chobj, "       CSEG '%s'\n", csegname[0] ? csegname : "FORT5");
++        fprintf(chobj, "F5     EQU  $\n");
++        for (i = 0; i < xma_ndef; i++) {
++            if (xma_defs[i].typ == CSEGTYP) {
++                fprintf(chobj, "%-6s EQU  F5+>%04X\n", xma_defs[i].name, xma_defs[i].val);
++            }
++        }
++        fprintf(chobj, "       BSS  >%04X\n", csz);
++        fprintf(chobj, "       CEND\n");
++    }
++    fprintf(chobj, "       END\n");
++}
++
+ #if defined(UNIX) || defined(__ZTC__) || (defined(LATTICE) && defined(MSDOS))
+ #include <time.h>
+     time_t t_start, t_finish;
+@@ -41,6 +229,7 @@ short int i;
+     iffflag = FALSE;                /* currently processing IF */
+     inhflag = FALSE;                /* inhibit processing source or not */
+     relflag = TRUE;                 /* assemble relative or not */
++    xma_init();
+ 
+     i = strlen(inputf);
+     strcpy(&inputf[i],".a99");              /* force .a99 extension */
+@@ -51,11 +240,20 @@ short int i;
+ 
+     if (objon){
+         i = strlen(objf);
+-        strcpy(&objf[i], ".x99");            /* force .x99 extension */
+-        if (!(chobj = fopen(objf, OPENWB))){
+-            printf("Fatal Error: Can't create hex output file %s, error %d\n",
+-                 objf, chobj);
+-            exit (999);
++        if (xmaout) {
++            strcpy(&objf[i], ".asm");
++            if (!(chobj = fopen(objf, OPENWT))){
++                printf("Fatal Error: Can't create XMA output file %s, error %d\n",
++                     objf, chobj);
++                exit (999);
++            }
++        } else {
++            strcpy(&objf[i], ".x99");            /* force .x99 extension */
++            if (!(chobj = fopen(objf, OPENWB))){
++                printf("Fatal Error: Can't create hex output file %s, error %d\n",
++                     objf, chobj);
++                exit (999);
++            }
+         }
+     }
+ 
+@@ -128,7 +326,13 @@ P1LP:
+             typ = 'P';
+             goto P1EQU;
+         }
+-        if (relflag){
++        if (segmode == 1){
++            enter(labelname, loc, DSEGTYP);
++        }
++        else if (segmode == 2){
++            enter(labelname, loc, CSEGTYP);
++        }
++        else if (relflag){
+             enter(labelname, loc, RELTYP);
+         }
+         else{
+@@ -182,6 +386,18 @@ void aquit(void)
+ char elfs[6];
+ short int i;
+ 
++    if (xmaout){
++        if (objhel){
++            emitbyte(loc, 0);
++        }
++        if (loc > seg_max[segmode]) seg_max[segmode] = loc;
++        xma_write();
++        if (objon && chobj) fclose(chobj);
++        if (liston && chlst) fclose(chlst);
++        if (chin) fclose(chin);
++        printf("Assembler done.  Errors: %d\n", errs);
++        return;
++    }
+     if (genobject){                 /* if object generation ON */
+         if (objhel){                /* force an EVEN statement */
+             emitbyte (loc, 0);
+@@ -241,7 +457,37 @@ int emloc, emval;
+ char *elin;
+ {
+     emlst(emloc, emval, elin,' ');      /* emit listing line */
+-    emtobj(emloc, emval, 'B');          /* emit to object code file */
++    if (xmaout) xma_record_word(emloc, emval, ABSTYP, 0);
++    else emtobj(emloc, emval, 'B');     /* emit to object code file */
++}
++
++void emitk(emloc, emval, elin, kind, refidx)
++int emloc, emval, kind, refidx;
++char *elin;
++{
++    if (kind == ABSTYP){
++        emit(emloc, emval, elin);
++    }else if (kind == RELTYP){
++        emitr(emloc, emval, elin);
++    }else if (kind == DSEGTYP || kind == CSEGTYP){
++        emlst(emloc, emval, elin, (kind == DSEGTYP) ? '"' : '+');
++        if (xmaout) xma_record_word(emloc, emval, kind, 0);
++        else emtobj(emloc, emval, 'C');
++    }else if (xmaout && kind == REFTYP){
++        emlst(emloc, emval, elin, 'R');
++        xma_record_word(emloc, emval, REFTYP, refidx);
++    }else if (relflag & (emval != 0)){
++        emitlref(emloc, emval, elin);
++    }else{
++        emit(emloc, emval, elin);
++    }
++}
++
++void emvalk(emv1, kind, refidx)
++int emv1, kind, refidx;
++{
++    loc += 2;
++    emitk(loc, emv1, " ", kind, refidx);
+ }
+ 
+ /* ===============================>>> emitlref <<<==============================*/
+@@ -251,7 +497,8 @@ int emloc, emval;
+ char *elin;
+ {
+     emlst(emloc, emval, elin, '\'');    /* emit listing line */
+-    if ( xopcode )
++    if (xmaout) xma_record_word(emloc, emval, REFTYP, lastref_idx);
++    else if ( xopcode )
+       emtobj(emloc, emval, 'X');          /* emit to object code file */
+     else
+       emtobj(emloc, emval, 'C');	  /* use normal relative REF */
+@@ -263,7 +510,8 @@ int emloc, emval;
+ char *elin;
+ {
+     emlst(emloc, emval, elin, '\'');    /* emit listing line */
+-    emtobj(emloc, emval, 'C');          /* emit to object code file */
++    if (xmaout) xma_record_word(emloc, emval, RELTYP, 0);
++    else emtobj(emloc, emval, 'C');     /* emit to object code file */
+ }
+ 
+ /* =============================>>> emitbyte <<<=============================*/
+@@ -271,6 +519,10 @@ emitbyte(ebloc, ebval)
+ 
+ int ebloc, ebval;
+ {
++    if (xmaout){
++        xma_record_byte(ebloc, ebval);
++        return TRUE;
++    }
+     if (ebloc == 0){                    /* if just an equate, return */
+         return TRUE;
+     }
+@@ -897,9 +1149,11 @@ EVL2:
+             }
+         }else if (evtok[0] == '$' && evtok[1] == 0){ /* location counter */
+             evtrm = loc;
+-            if (relflag && !evfnd){
+-                evt = RELTYP;               /* relative object */
+-                evfnd = TRUE;               /* set found relative once */
++            if (!evfnd){
++                if (segmode == 1) { evt = DSEGTYP; evfnd = TRUE; }
++                else if (segmode == 2) { evt = CSEGTYP; evfnd = TRUE; }
++                else if (relflag) { evt = RELTYP; evfnd = TRUE; }
++                else { evt = ABSTYP; }
+             }else{
+                 evt = ABSTYP;
+             }
+@@ -916,6 +1170,7 @@ EVL2:
+                 evt = ABSTYP;
+ 	    }
+             if (symtyp[sindex] == REFTYP){
++                lastref_idx = sindex;
+                 if (passnr != 1){
+                     symval[sindex] = ploc;
+                 }
+diff --git a/a99/Build/a99pass2.c b/a99/Build/a99pass2.c
+index 3d41863..0201431 100644
+--- a/a99/Build/a99pass2.c
++++ b/a99/Build/a99pass2.c
+@@ -11,7 +11,7 @@ pass2()
+ 
+ {
+ char f1, f2, typ, delim, elvs[6];
+-int v1, v2, ov1, ov2, i, sindex, t2, kind, kind1, kind2;
++int v1, v2, ov1, ov2, i, sindex, t2, kind, kind1, kind2, ref1, ref2;
+ a99_value val = 0;          /* fixed-width symbol value on LP64 */
+ 
+ /* Initialize various things */
+@@ -66,6 +66,8 @@ a99_value val = 0;          /* fixed-width symbol value on LP64 */
+     }
+     relflag = TRUE;                 /* assume generating relative */
+     loc = 0x0000;                   /* location reset */
++    segmode = 0;
++    seg_loc[0] = seg_loc[1] = seg_loc[2] = 0;
+ /* user identifier (from pass 1) */
+     for (i=0; i<8; i++){
+         objline[objptr++] = idt[i];
+@@ -145,7 +147,9 @@ P2EQU:
+         emit(loc, val, line);
+ 
+     }else if (typ == 'D'){          /* double general operand */
++        lastref_idx = 0;
+         gopnd(&v1, &f1, &ov1, &delim, &kind1);
++        ref1 = lastref_idx;
+         if (delim != ','){
+             p2err("Missing second operand");
+             gtptr = 200;
+@@ -156,7 +160,9 @@ P2EQU:
+             goto P2EOL;
+         }
+ 
++        lastref_idx = 0;
+         gopnd(&v2, &f2, &ov2, &delim, &kind2);
++        ref2 = lastref_idx;
+         v2 = (v2 << 6) & 0xffc0;        /* shift left 6 */
+         val = val | v2 | v1;
+         emit(loc, val, line);
+@@ -165,26 +171,10 @@ P2EQU:
+    for the desired symbol mode (absolute or relative) */
+ 
+         if (f1 == 'Y'){		        /* first opcode needed */
+-	    if (kind1 == ABSTYP){
+-	        emval(ov1);		/* emit absolute object */
+-	    }else if (kind1 == RELTYP){
+-	        emvalr(ov1);		/* emit relative object */
+-	    }else if (relflag & (ov1 != 0)){
+-	        emvalref(ov1);		/* emit relative REF */
+-	    }else{
+-	        emval(ov1);		/* emit absolute REF */
+-	    }
++            emvalk(ov1, kind1, ref1);
+ 	}
+ 	if (f2 == 'Y'){		        /* second opcode needed */
+-	    if (kind2 == ABSTYP){
+-	        emval(ov2);		/* emit absolute object */
+-	    }else if (kind2 == RELTYP){
+-	        emvalr(ov2);		/* emit relative object */
+-	    }else if (relflag & (ov2 != 0)){
+-	        emvalref(ov2);		/* emit relative REF */
+-	    }else{
+-	        emval(ov2);		/* emit absolute REF */
+-	    }
++            emvalk(ov2, kind2, ref2);
+ 	}
+     }else if (typ == 'I'){      /* immediate, needs register and value */
+         greg(&v1, &delim);
+@@ -199,17 +189,11 @@ P2EQU:
+         emit(loc, val, line);
+         gtok(tok, &delim);
+         ploc += 2;
++        lastref_idx = 0;
+         t2 = eval(tok, &v2);
++        ref1 = lastref_idx;
+         loc += 2;
+-        if (t2 == ABSTYP){
+-            emit(loc, v2, " ");
+-        }else if (t2 == RELTYP){
+-            emitr(loc, v2, " ");
+-        }else if (relflag & (v2 != 0)){
+-            emitlref(loc, v2, " ");
+-        }else{
+-            emit (loc, v2, " ");
+-	}
++        emitk(loc, v2, " ", t2, ref1);
+     }else if (typ == 'J'){      /* jump displacement */
+         gtok(tok, &delim);
+         if ((t2 = eval(tok, &v1)) == REFTYP){
+@@ -223,7 +207,9 @@ P2EQU:
+         val |= v2;
+         emit(loc, val, line);
+     }else if (typ == 'N'){      /* nibble type, needs general opnd, 0-15 val */
++        lastref_idx = 0;
+         gopnd(&v2, &f2, &ov2, &delim, &kind);
++        ref2 = lastref_idx;
+         if (delim != ','){
+             p2err("Missing operand");
+             gtptr = 200;
+@@ -236,45 +222,25 @@ P2EQU:
+         val |= v1;
+         emit(loc, val, line);
+         if (f2 == 'Y'){
+-            if (kind == ABSTYP){
+-                emval(ov2);
+-            }else if (kind == RELTYP){
+-                emvalr(ov2);
+-            }else if (relflag & (ov2 != 0)){
+-                emvalref(ov2);
+-            }else{
+-            emval(ov2);
+-            }
++            emvalk(ov2, kind, ref2);
+         }
+     }else if(typ == 'O'){       /* one general operand */
++        lastref_idx = 0;
+         gopnd(&v1, &f1, &ov1, &delim, &kind);
++        ref1 = lastref_idx;
+         val |= v1;
+         emit(loc, val, line);
+         if (f1 == 'Y'){         /* if first opcode needed */
+-            if (kind == ABSTYP){
+-                emval(ov1);
+-            }else if (kind == RELTYP){
+-                emvalr(ov1);
+-            }else if (relflag & (ov1 != 0)){
+-                emvalref(ov1);
+-            }else{
+-                emval(ov1);
+-            }
++            emvalk(ov1, kind, ref1);
+ 	}
+     }else if (typ == 'R'){      /* internal register immediate */
+         emit(loc, val, line);
+         gtok(tok, &delim);
++        lastref_idx = 0;
+         t2 = eval(tok, &v1);
++        ref1 = lastref_idx;
+         loc += 2;
+-        if (t2 == ABSTYP){
+-            emit(loc, v1, " ");
+-        }else if (t2 == RELTYP){
+-            emitr(loc, v1, " ");
+-        }else if (relflag & (v1 != 0)){
+-            emitlref(loc, v1, " ");
+-        }else{
+-            emit (loc, v1, " ");
+-        }
++        emitk(loc, v1, " ", t2, ref1);
+     }else if (typ == 'S'){      /* shift op, needs count, register */
+         greg(&v2, &delim);
+         if (delim != ','){
+@@ -288,7 +254,9 @@ P2EQU:
+         val = val | v1 | v2;
+         emit(loc, val, line);
+     }else if (typ == 'W'){      /* work space, general op */
++        lastref_idx = 0;
+         gopnd(&v1, &f1, &ov1, &delim, &kind);
++        ref1 = lastref_idx;
+         if (delim != ','){
+             p2err("Missing operand");
+             gtptr = 200;
+@@ -303,15 +271,7 @@ P2EQU:
+         val = val | v2 | v1;
+         emit(loc, val, line);
+         if (f1 == 'Y'){         /* if first opcode needed */
+-            if (kind == ABSTYP){
+-                emval(ov1);
+-            }else if (kind == RELTYP){
+-                emvalr(ov1);
+-            }else if (relflag & (ov1 != 0)){
+-                emvalref(ov1);
+-            }else{
+-                emval(ov1);
+-            }
++            emvalk(ov1, kind, ref1);
+         }
+     }else if (typ == 'Z'){      /* internal register */
+         greg(&v1, &delim);
+diff --git a/a99/Build/a99proto.h b/a99/Build/a99proto.h
+index 7e033ae..59441fc 100644
+--- a/a99/Build/a99proto.h
++++ b/a99/Build/a99proto.h
+@@ -10,8 +10,10 @@ extern int  clower(char);
+ extern int  cupper(char);
+ extern int  dstow(char*, a99_value*);     /* 1-10-89 last arg to long from int */
+ extern void emit(int, int, char*);
++extern void emitk(int, int, char*, int, int);
+ extern int  emitbyte(int, int);
+ extern void emitr(int, int, char*);
++extern void emitlref(int, int, char*);
+ extern int  emlst(int, int, char*, char);
+ extern int  emmaccall(int, char*);
+ extern void emtdef (char*, int, int);
+@@ -21,7 +23,13 @@ extern void emtref(void);
+ extern void emtsr(char*);
+ extern void emtv(int, int, int);
+ extern void emval(int);
++extern void emvalk(int, int, int);
+ extern void emvalr(int);
++extern void emvalref(int);
++extern void xma_init(void);
++extern void xma_switch_seg(int);
++extern void xma_def(char*, int, int);
++extern void xma_write(void);
+ extern void endp1(void);
+ extern void enter(char*, int, char);
+ extern int  eqlstr(char*, char*);
+diff --git a/a99/Build/a99psop.c b/a99/Build/a99psop.c
+index d53c3c3..4f24339 100644
+--- a/a99/Build/a99psop.c
++++ b/a99/Build/a99psop.c
+@@ -60,6 +60,26 @@ char psdelim;
+         genobject = TRUE;           /* object generation ON */
+         oboldl = -1;                /* force eject of location */
+ 
++/* PSEG / DSEG / DEND / CSEG / CEND - TI SDSMAC/XMA segments */
++    }else if (eqlstr(psost, "PSEG") || eqlstr(psost, "DEND") || eqlstr(psost, "CEND")){
++        if (passnr != 1) outcom(line);
++        xma_switch_seg(0);
++    }else if (eqlstr(psost, "DSEG")){
++        if (passnr != 1) outcom(line);
++        xma_switch_seg(1);
++    }else if (eqlstr(psost, "CSEG")){
++        if (passnr != 1) outcom(line);
++        xma_switch_seg(2);
++        if (psdelim == ' ' || psdelim == 9){
++            gtok(tok, &psd);
++            if (tok[0] == '\''){
++                iptr = 1; optr = 0;
++                while (tok[iptr] && tok[iptr] != '\'' && optr < 8)
++                    csegname[optr++] = (char)cupper(tok[iptr++]);
++                csegname[optr] = 0;
++            }
++        }
++
+ /* DORG - Dummy Origin, do not generate any object code */
+     }else if (eqlstr(psost, "DORG")){
+         if (psdelim != ' ' && psdelim != 9){
+@@ -113,7 +133,8 @@ PSOD:
+                 emlst(loc, psv, " ", ' ');         /* emit blank listing line */
+                 }
+                 firstdata = FALSE;
+-                emtdef(tok, psv, symtyp[sindex]);  /* send a def to object file */
++                if (xmaout) xma_def(tok, psv, symtyp[sindex]);
++                else emtdef(tok, psv, symtyp[sindex]);  /* send a def to object file */
+             }
+         }
+         if (psd == ','){        /* Check to see if another DEF name follows */
+@@ -204,10 +225,9 @@ PSOR:
+             }
+             p2err("Label missing from EQU");
+         }else if (passnr == 1){             /* just enter on pass1 */
+-                if ((t2 = eval(tok, &psv)) == ABSTYP){
+-                    enter(labelname, psv, ABSTYP);
+-                }else if (t2 == RELTYP){
+-                    enter(labelname, psv, RELTYP);
++                if ((t2 = eval(tok, &psv)) == ABSTYP || t2 == RELTYP ||
++                    t2 == DSEGTYP || t2 == CSEGTYP){
++                    enter(labelname, psv, t2);
+                 }else{
+                     p2err("EQUATE value must be absolute");
+                 }
+@@ -235,30 +255,11 @@ PSOR:
+ PSOW:
+         gtok(tok, &psd);
+         ploc = loc;
++        lastref_idx = 0;
+         t2 = eval(tok, &psv);
+         if (passnr != 1){
+-            if (firstdata){ /* first time need to emit line */
+-                if (t2 == ABSTYP){
+-                    emit(loc, psv, line);
+-                }else if (t2 == RELTYP){
+-                    emitr(loc, psv, line);
+-                }else if (relflag & (psv != 0)){
+-                    emitlref(loc, psv, line);
+-                }else{
+-                emit(loc, psv, line);
+-                }
+-                firstdata = FALSE;          /* have emitted line */
+-            }else{
+-            if (t2 == ABSTYP){
+-                emit(loc, psv, " ");
+-            }else if (t2 == RELTYP){
+-                emitr(loc, psv, " ");
+-            }else if (relflag & (psv != 0)){
+-                emitlref(loc, psv, " ");
+-            }else{
+-                emit(loc, psv, " ");
+-            }
+-            }
++            emitk(loc, psv, firstdata ? line : " ", t2, lastref_idx);
++            firstdata = FALSE;
+         }
+         loc += 2;
+         if (psd == ','){
+@@ -576,6 +577,7 @@ PSBW:
+             p2err("BSS value MUST be ABSOLUTE");
+         }
+         loc += psv;
++        if (loc > seg_max[segmode]) seg_max[segmode] = loc;
+     }else if (eqlstr(psost, "LIST")){   /* list control */
+         if (psdelim != ' ' && psdelim != 9 && psdelim != 0){
+             p2errt("Pseudo op must be followed by blank or tab: ", psost);

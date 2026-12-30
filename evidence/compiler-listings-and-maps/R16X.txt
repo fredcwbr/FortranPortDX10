@@ -1,0 +1,150 @@
+ SDSLNK        3.6.0  83.193           12/30/89  12:01:04           PAGE   1
+
+COMMAND LIST
+
+FORMAT IMAGE,REPLACE
+
+PROCEDURE FTNRT
+
+INCLUDE SYS300.FTNRTO
+
+INCLUDE SYS300.FTNFPO
+
+PROCEDURE RADD
+
+INCLUDE SYS300.RADDO
+
+TASK R16DRV
+
+INCLUDE SYS300.R16O
+
+END
+
+ SDSLNK        3.6.0  83.193           12/30/89  12:01:04           PAGE   2
+
+LINK MAP
+
+CONTROL FILE = SYS300.R16K
+
+
+LINKED OUTPUT FILE = SYS300.R16P
+
+
+LIST FILE = SYS300.R16X
+
+
+NUMBER OF OUTPUT RECORDS = 22
+
+
+OUTPUT FORMAT = IMAGE
+
+
+ SDSLNK        3.6.0  83.193           12/30/89  12:01:04           PAGE   3
+
+
+
+PROCEDURE 1, FTNRT    ORIGIN = 0000  LENGTH = 0F68   (PROCEDURE ID = 1)
+
+
+
+MODULE    NO   ORIGIN    LENGTH      TYPE        DATE       TIME      CREATOR
+
+
+FTNRT     1     0000      05D0     INCLUDE     12/30/26   18:12:45    ASM990
+
+$DATA     1     117C      014A
+
+FTNFP     2     05D0      0998     INCLUDE     12/30/26   19:01:37    ASM990
+
+$DATA     2     12C6      006C
+
+
+
+
+
+                             D E F I N I T I O N S
+
+
+ NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO
+
+
+ AADD$   0612  2     ACMP$   05D0  2    *ADDCH$  009A  1    *ADIV$   0642  2
+
+*AICVT$  0946  2    *AJCVT$  0964  2    *AKCVT$  0954  2     AMUL$   0632  2
+
+*ASUB$   0622  2    *CADD$   06CE  2    *CCMP$   06A4  2    *CDIV$   07F0  2
+
+*CGTEX$  0084  1    *CMUL$   0752  2    *CNEG$   0692  2    *CSUB$   0710  2
+
+*DADD$   0652  2    *DCMP$   05D6  2    *DDIV$   0682  2    *DICVT$  0946  2
+
+*DJCVT$  0964  2    *DKCVT$  0954  2    *DMUL$   0672  2    *DSUB$   0662  2
+
+ F$EXCT  00F4  1     F$RGMY  0000  1     F$XPRE  002A  1    *IACVT$  08EE  2
+
+*ICCVT$  0926  2    *IDCVT$  08EE  2    *J4DIV$  00C4  1    *J4MUL$  00A4  1
+
+*JACVT$  0938  2    *JDCVT$  0938  2    *KACVT$  08E6  2    *KDCVT$  08EA  2
+
+ NSTOP$  0054  1    *NUMBC$  00A2  1    *PAUSE$  0060  1     R16FMT  0D16  2
+
+ STOP$   0062  1    *SUBCH$  009E  1
+ SDSLNK        3.6.0  83.193           12/30/89  12:01:04           PAGE   4
+
+
+
+PROCEDURE 2, RADD     ORIGIN = 0F80  LENGTH = 0062   (PROCEDURE ID = 2)
+
+
+
+MODULE    NO   ORIGIN    LENGTH      TYPE        DATE       TIME      CREATOR
+
+
+RADD      3     0F80      0062     INCLUDE     12/30/89   12:02:41    SDSMAC
+
+$DATA     3     1332      0032
+
+
+
+
+
+                             D E F I N I T I O N S
+
+
+ NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO
+
+
+ RADD    0F80  3
+ SDSLNK        3.6.0  83.193           12/30/89  12:01:04           PAGE   5
+
+
+
+PHASE 0, R16DRV   ORIGIN = 1000  LENGTH = 03A2   (TASK ID = 1)
+
+
+
+MODULE    NO   ORIGIN    LENGTH      TYPE        DATE       TIME      CREATOR
+
+
+R16DRV    4     1000      017C     INCLUDE     12/30/89   12:01:38    SDSMAC
+
+$DATA     4     1364      003E
+
+
+
+
+
+                             D E F I N I T I O N S
+
+
+ NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO    NAME    VALUE NO
+
+
+*R16DRV  1000  4
+
+
+
+
+
+****  LINKING COMPLETED
+

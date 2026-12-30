@@ -1,0 +1,10 @@
+      PROGRAM CALLER
+      INTEGER I,J
+      I=7
+      J=-1
+      CALL PLUS(I,J)
+      WRITE (*,100) I,J
+  100 FORMAT ('CALL RESULT ',I6,1X,I6)
+      IF (I.NE.7.OR.J.NE.12) STOP 9
+      STOP
+      END

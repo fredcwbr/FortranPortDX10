@@ -1,0 +1,475 @@
+       TITL 'DX10HOST - NATIVE DX10 COMPILER HOST ADAPTER'
+       IDT  'DXHOST'
+*
+*  DX10HOST - Native TI-990/10A DX10 host-service adapter for the
+*             adapted Beard FORTRAN compiler.
+*
+*  Replaces FORTRAN6.A99 (Geneve MDOS XOPs) completely.
+*  All workspaces, SVC call blocks, aligned staging buffers, I/O tables,
+*  SA1 roll stack (>1800 bytes), and SA2 scratch cache (>2800 bytes)
+*  are allocated strictly in task-private DSEG (zero >8A00/>F140/>F000).
+*
+*  DX10 LUNO assignment convention for TASK DXFTN:
+*    LUNO >21  File 1 (INFILE)  - FORTRAN source input  (Read-Only)
+*    LUNO >22  File 2 (OBFILE)  - Emitted XMA source    (Exclusive Write)
+*    LUNO >23  File 3 (LIFILE)  - Compiler listing      (Optional Write)
+*    LUNO >24  File 4 (S1FILE)  - Scratch 1 overflow    (Optional)
+*    LUNO >25  File 5 (S2FILE)  - Scratch 2 overflow    (Optional)
+*    LUNO >26  File 6 (CRFILE)  - Diagnostics/console   (Optional Write)
+*    LUNO >27  File 7 (ICFILE)  - INCLUDE source input  (Optional Read)
+*    LUNO >20  Optional command/option line input (default: /O L22 /L L23 L21)
+*
+       DEF  INIT$,CMDST$,CTSCR$,CSCRO$,CSCRI$
+       DEF  COPFI$,CIO$,CWAIT$,CMENU$,DXMAIN
+       DEF  DXWSP,SA1BUF,SA1END,SA2BUF,SA2END
+       REF  FORT1
+*
+*  Beard FORTIO opcodes and error codes
+*
+WRBOPC EQU  1
+WRAOPC EQU  5
+REAOPC EQU  6
+REWOPC EQU  >3B
+CLOOPC EQU  >FE
+DELOPC EQU  >FF
+*
+INVDEV EQU  1
+INVCAL EQU  3
+IEOFER EQU  6
+*
+IOFUNC EQU  1
+IOLABE EQU  2
+IOBUFA EQU  4
+IOBYTE EQU  6
+IORCNO EQU  8
+*
+*  DX10 I/O SVC subopcodes (TI 946250-9703 Table 10-1)
+*
+DXOPEN EQU  >0000
+DXCLOS EQU  >0100
+DXCLEO EQU  >0200
+DXRDAS EQU  >0900
+DXRDDR EQU  >0A00
+DXWRAS EQU  >0B00
+DXWRDR EQU  >0C00
+DXRWND EQU  >0E00
+*
+       PSEG
+*
+*  DXMAIN - Called from TASK DXFTN entry vector (DX10ENT)
+*
+DXMAIN LI   R0,IOTBL
+       LI   R1,8
+DXCL1  CLR  *R0+
+       DEC  R1
+       JNE  DXCL1
+       B    @FORT1
+*
+*  BLWP service vectors (workspace HWS is in task-private DSEG)
+*
+INIT$  DATA HWS,EINIT
+CMDST$ DATA HWS,ECMDST
+CTSCR$ DATA HWS,ETSCRO
+CSCRO$ DATA HWS,ESCROU
+CSCRI$ DATA HWS,ESCRIN
+COPFI$ DATA HWS,EOPFIL
+CIO$   DATA HWS,EIO
+CWAIT$ DATA HWS,EWAIT
+*
+*  CMENU$ - Close all open DX10 LUNOs and execute End-of-Program SVC >16
+*
+CMENU$ LWPI HWS
+       LI   R6,1
+CMCL1  BL   @CLSFL
+       INC  R6
+       CI   R6,8
+       JLT  CMCL1
+       MOV  @CTOPEN,R0
+       JEQ  CMDON
+       CLR  @CTOPEN
+       BL   @CLRIOB
+       LI   R0,>0226            CLOSE+EOF LUNO >26
+       MOV  R0,@DXIOB+2
+       XOP  @DXIOB,15
+CMDON  LI   R0,>1600
+       MOV  R0,@DXEOP
+       XOP  @DXEOP,15
+       JMP  $-4
+*
+*  INIT$ - Clear host I/O table (no fixed memory addresses)
+*
+EINIT  AI   R14,8               SKIP 4 DATA PARAMS AFTER BLWP @INIT$
+       LI   R0,IOTBL
+       LI   R1,8
+EIN1   CLR  *R0+
+       DEC  R1
+       JNE  EIN1
+       CLR  @CTOPEN
+       RTWP
+*
+*  CMDST$ - Return command string into caller buffer @2(R13)
+*           Tries LUNO >20 first; if unassigned/empty, uses default
+*           '/O L22 /L L23 L21'.
+*
+ECMDST MOV  @2(R13),R1          R1 -> buffer+1 (byte at -1 is max len)
+*  Try opening LUNO >20 read-only for optional command line
+       BL   @CLRIOB
+       LI   R0,>0020            OPEN LUNO >20
+       MOV  R0,@DXIOB+2
+       LI   R0,>0018            READ-ONLY
+       MOV  R0,@DXIOB+4
+       XOP  @DXIOB,15
+       MOVB @DXIOB+4,R0
+       ANDI R0,>4000            ERROR FLAG?
+       JNE  CMDDFL              NOT ASSIGNED -> USE DEFAULT
+*  Read 1 record from LUNO >20 into DXBUF
+       BL   @CLRIOB
+       LI   R0,>0920            READ ASCII LUNO >20
+       MOV  R0,@DXIOB+2
+       LI   R0,DXBUF
+       MOV  R0,@DXIOB+6
+       LI   R0,118
+       MOV  R0,@DXIOB+8
+       XOP  @DXIOB,15
+       MOV  @DXIOB+10,R3        ACTUAL BYTES READ
+       MOVB @DXIOB+4,R2         SAVE FLAGS
+*  Close LUNO >20
+       BL   @CLRIOB
+       LI   R0,>0120
+       MOV  R0,@DXIOB+2
+       XOP  @DXIOB,15
+       ANDI R2,>6000            ERROR OR EOF?
+       JNE  CMDDFL
+       MOV  R3,R3
+       JEQ  CMDDFL
+       LI   R2,DXBUF
+       JMP  CMDCPY
+*
+CMDDFL LI   R2,DEFCMD+1
+       CLR  R3
+       MOVB @DEFCMD,R3
+       SWPB R3
+CMDCPY MOV  R1,R4
+       DEC  R4                  R4 -> length byte
+       MOV  R3,R0
+       SWPB R0
+       MOVB R0,*R4+             STORE LENGTH BYTE
+CMDLP  MOV  R3,R3
+       JEQ  CMDDN
+       MOVB *R2+,*R4+
+       DEC  R3
+       JMP  CMDLP
+CMDDN  CLR  R0
+       MOV  R0,*R13             CALLER R0 = 0 (OK)
+       STST R15
+       RTWP
+*
+*  CTSCR$ / CSCRO$ - Write >FF-terminated string to LUNO >26 (if open)
+*
+ETSCRO MOV  *R14+,R4            INLINE STRING POINTER
+       JMP  SCRDO
+ESCROU MOV  @8(R13),R4          CALLER R4 STRING POINTER
+SCRDO  MOV  @CTOPEN,R0
+       JNE  SCRWRT
+*  Attempt lazy open of LUNO >26 (optional console/diagnostic stream)
+       BL   @CLRIOB
+       LI   R0,>0026            OPEN LUNO >26
+       MOV  R0,@DXIOB+2
+       XOP  @DXIOB,15
+       MOVB @DXIOB+4,R0
+       ANDI R0,>4000
+       JNE  SCRSKP              UNASSIGNED -> SILENTLY IGNORE
+       SETO @CTOPEN
+SCRWRT LI   R5,DXBUF
+       CLR  R3
+SCRLP  CB   *R4,@KFF
+       JEQ  SCRFL
+       CB   *R4,@KCR
+       JNE  SCRCH
+       INC  R4
+       MOV  R3,R3
+       JEQ  SCRLP               SKIP LEADING CR
+       BL   @FLSCR
+       JMP  SCRLP
+SCRCH  MOVB *R4+,R0
+       JEQ  SCRFL
+       CI   R3,120
+       JHE  SCRLP
+       MOVB R0,*R5+
+       INC  R3
+       JMP  SCRLP
+SCRFL  MOV  R3,R3
+       JEQ  SCRSKP
+       BL   @FLSCR
+SCRSKP CLR  R1
+       MOV  R1,R1               SET EQ (NO BREAK)
+       STST R15
+       RTWP
+*
+FLSCR  MOV  R11,R9
+       BL   @CLRIOB
+       LI   R0,>0B26            WRITE ASCII LUNO >26
+       MOV  R0,@DXIOB+2
+       LI   R0,>0001            BLANK ADJUSTMENT
+       MOV  R0,@DXIOB+4
+       LI   R0,DXBUF
+       MOV  R0,@DXIOB+6
+       MOV  R3,@DXIOB+10
+       XOP  @DXIOB,15
+       LI   R5,DXBUF
+       CLR  R3
+       B    *R9
+*
+*  CSCRI$ / CWAIT$ - Non-interactive stubs for batch DX10 compilation
+*
+ESCRIN MOV  @8(R13),R4
+       CLR  R0
+       MOVB R0,*R4
+       MOV  R0,R0
+       STST R15
+       RTWP
+EWAIT  RTWP
+*
+*  COPFI$ - Open file # in caller R0 (1..7) on DX10 LUNO >20+file#
+*           PAB pointer in caller R1.
+*           Files 3 (listing) and 6 (CRT) are optional: if unassigned,
+*           mark slot as dummy (2) and return OK (R1=0).
+*
+EOPFIL MOV  *R13,R0             FILE # (1..7)
+       MOV  @2(R13),R1          PAB POINTER
+       CI   R0,1
+       JLT  OPBAD
+       CI   R0,7
+       JGT  OPBAD
+       MOV  R0,R6               SAVE FILE #
+*  Check if filename length in PAB+9 is 0 (dummy/omitted file)
+       CLR  R5
+       MOVB @9(R1),R5
+       JEQ  OPDUM               EMPTY NAME -> DUMMY SLOT
+*  If file 6 (CRT) was already lazily opened by CTSCR$/CSCRO$, reuse it
+       CI   R6,6
+       JNE  OPNO6
+       MOV  @CTOPEN,R0
+       JNE  OPOK
+OPNO6  EQU  $
+*  Compute LUNO = >20 + file#
+       MOV  R6,R2
+       AI   R2,>0020
+*  Determine open mode: files 1,7 -> Read-Only (>18); others -> Excl Write (0)
+       CLR  R3
+       CI   R6,1
+       JEQ  OPRD
+       CI   R6,7
+       JNE  OPGO
+OPRD   LI   R3,>0018            READ-ONLY ACCESS PRIVILEGES
+OPGO   BL   @CLRIOB
+       MOV  R2,@DXIOB+2         SUBOP >00 (OPEN) | LUNO
+       MOV  R3,@DXIOB+4         USER FLAGS
+       XOP  @DXIOB,15
+       MOVB @DXIOB+4,R0
+       ANDI R0,>4000            ERROR?
+       JEQ  OPOK
+*  Optional streams (3=listing, 6=CRT) degrade cleanly to dummy if unassigned
+       CI   R6,3
+       JEQ  OPDUM
+       CI   R6,6
+       JEQ  OPDUM
+       LI   R1,INVDEV
+       JMP  OPRET
+OPDUM  LI   R0,2                2 = DUMMY (NO-OP)
+       JMP  OPSET
+OPOK   LI   R0,1                1 = OPEN LUNO
+       CI   R6,1
+       JEQ  OPSET
+       CI   R6,7
+       JEQ  OPSET
+       LI   R0,3                3 = OPEN OUTPUT LUNO (CLOSE WITH EOF)
+OPSET  MOV  R6,R5
+       SLA  R5,1
+       MOV  R0,@IOTBL(R5)
+       CLR  R1
+OPRET  MOV  R1,@2(R13)          CALLER R1 = ERROR CODE (0=OK)
+       MOV  R1,R1
+       STST R15
+       RTWP
+OPBAD  LI   R1,INVDEV
+       JMP  OPRET
+*
+*  CIO$ - General I/O dispatch from command list @R4 (caller R4)
+*
+EIO    MOV  @8(R13),R4          R4 -> CMDLST
+       MOV  @IOLABE(R4),R6      FILE # (1..7)
+       CI   R6,1
+       JLT  EIOBAD
+       CI   R6,7
+       JGT  EIOBAD
+       MOV  R6,R5
+       SLA  R5,1
+       MOV  @IOTBL(R5),R7       SLOT STATE (0=CLOSED,1=IN,2=DUMMY,3=OUT)
+       JEQ  EIODUM              NOT OPEN -> SAFE NO-OP ON CLOSE/DEL
+       CI   R7,2
+       JEQ  EIODUM              DUMMY FILE -> RETURN OK
+       CLR  R3
+       MOVB @IOFUNC(R4),R3
+       SWPB R3                  R3 = OPCODE (1,5,6,>3B,>FE,>FF)
+       CI   R3,REAOPC
+       JEQ  IOREAD
+       CI   R3,WRAOPC
+       JEQ  IOWRTA
+       CI   R3,WRBOPC
+       JEQ  IOWRTB
+       CI   R3,CLOOPC
+       JEQ  IOCLS
+       CI   R3,DELOPC
+       JEQ  IOCLS
+       CI   R3,REWOPC
+       JEQ  IOREW
+       LI   R1,INVCAL
+       B    @IORET
+EIOBAD B    @IOBAD
+EIODUM B    @IODUM
+*
+*  READ ASCII (with blank adjustment to pad short lines to caller length)
+*
+IOREAD MOV  @IOBYTE(R4),R8      REQUESTED LENGTH (e.g. 80)
+       CI   R8,128
+       JLE  IORD1
+       LI   R8,128
+IORD1  BL   @CLRIOB
+       MOV  R6,R2
+       AI   R2,DXRDAS+>20       SUBOP >09 (READ ASCII) | LUNO
+       MOV  R2,@DXIOB+2
+       LI   R0,>0001            BLANK ADJUSTMENT (PAD WITH SPACES)
+       MOV  R0,@DXIOB+4
+       LI   R0,DXBUF
+       MOV  R0,@DXIOB+6
+       MOV  R8,@DXIOB+8         MAX RECORD LEN
+       XOP  @DXIOB,15
+       MOVB @DXIOB+4,R0
+       ANDI R0,>2000            EOF FLAG (BIT 2)?
+       JNE  IOEOF
+       MOVB @DXIOB+4,R0
+       ANDI R0,>4000            ERROR FLAG (BIT 1)?
+       JNE  IOBAD
+*  Copy DXBUF -> caller IOBUFA (handles odd caller buffers safely!)
+       MOV  @IOBUFA(R4),R1
+       LI   R2,DXBUF
+       MOV  R8,R3
+IORDC  MOV  R3,R3
+       JEQ  IORDD
+       MOVB *R2+,*R1+
+       DEC  R3
+       JMP  IORDC
+IORDD  MOV  @DXIOB+10,*R13      CALLER R0 = BYTES READ
+       CLR  R1
+       JMP  IORET
+IOEOF  LI   R1,IEOFER           EOF = 6
+       JMP  IORET
+*
+*  WRITE ASCII / WRITE BINARY (stage through even DXBUF)
+*
+IOWRTA LI   R9,>0001            BLANK ADJUSTMENT (TRIM TRAILING SPACES)
+       JMP  IOWRC
+IOWRTB LI   R9,>0001            XMA OUTPUT IS ASCII -> TRIM TRAILING SPACES
+IOWRC  MOV  @IOBYTE(R4),R8
+       CI   R8,128
+       JLE  IOWR1
+       LI   R8,128
+IOWR1  MOV  @IOBUFA(R4),R1
+       LI   R2,DXBUF
+       MOV  R8,R3
+IOWRCP MOV  R3,R3
+       JEQ  IOWRDO
+       MOVB *R1+,*R2+
+       DEC  R3
+       JMP  IOWRCP
+IOWRDO BL   @CLRIOB
+       MOV  R6,R2
+       AI   R2,DXWRAS+>20       SUBOP >0B (WRITE ASCII) | LUNO
+       MOV  R2,@DXIOB+2
+       MOV  R9,@DXIOB+4         USER FLAGS
+       LI   R0,DXBUF
+       MOV  R0,@DXIOB+6
+       MOV  R8,@DXIOB+10        CHAR COUNT
+       XOP  @DXIOB,15
+       MOVB @DXIOB+4,R0
+       ANDI R0,>4000
+       JNE  IOBAD
+       CLR  R1
+       JMP  IORET
+*
+IOREW  BL   @CLRIOB
+       MOV  R6,R2
+       AI   R2,DXRWND+>20
+       MOV  R2,@DXIOB+2
+       XOP  @DXIOB,15
+       CLR  R1
+       JMP  IORET
+*
+IOCLS  BL   @CLSFL
+       CLR  R1
+       JMP  IORET
+*
+IODUM  CLR  R1
+       JMP  IORET
+IOBAD  LI   R1,INVDEV
+IORET  MOV  R1,@2(R13)          CALLER R1 = STATUS
+       MOV  R1,R1
+       STST R15
+       RTWP
+*
+*  CLSFL - Close file # in R6 (writes EOF if output file)
+*
+CLSFL  MOV  R11,R10
+       MOV  R6,R5
+       SLA  R5,1
+       MOV  @IOTBL(R5),R7
+       JEQ  CLSDN
+       CLR  @IOTBL(R5)
+       CI   R6,6
+       JNE  CLS6D
+       CLR  @CTOPEN
+CLS6D  CI   R7,2
+       JEQ  CLSDN               DUMMY
+       BL   @CLRIOB
+       MOV  R6,R2
+       CI   R7,3                OUTPUT FILE?
+       JEQ  CLSEO
+       AI   R2,DXCLOS+>20       CLOSE (>01)
+       JMP  CLSDO
+CLSEO  AI   R2,DXCLEO+>20       CLOSE + WRITE EOF (>02)
+CLSDO  MOV  R2,@DXIOB+2
+       XOP  @DXIOB,15
+CLSDN  B    *R10
+*
+CLRIOB LI   R0,DXIOB
+       LI   R12,8
+CLRLP  CLR  *R0+
+       DEC  R12
+       JNE  CLRLP
+       B    *R11
+*
+*  Read-only constants in PSEG
+*
+KFF    BYTE >FF
+KCR    BYTE >0D
+DEFCMD BYTE 15
+       TEXT '/OL22 /LL23 L21'
+       EVEN
+*
+*  Task-private DSEG (workspaces, SVC blocks, staging buffer, SA1, SA2)
+*
+       DSEG
+DXWSP  BSS  32                  COMPILER MAIN WORKSPACE
+HWS    BSS  32                  DX10HOST BLWP WORKSPACE
+DXIOB  BSS  16                  DX10 I/O SVC CALL BLOCK
+DXEOP  BSS  2                   DX10 END OF PROGRAM SVC BLOCK (RW)
+IOTBL  BSS  16                  8-SLOT FILE STATE TABLE (WORDS 0..7)
+CTOPEN BSS  2                   NONZERO IF LUNO >26 OPENED
+DXBUF  BSS  132                 WORD-ALIGNED RECORD STAGING BUFFER
+SA1BUF BSS  >1800               COMPILER ROLL/SYMBOL STACK (6 KB)
+SA1END EQU  $
+SA2BUF BSS  >2800               IN-MEMORY SCRATCH 1 & 2 CACHE (10 KB)
+SA2END EQU  $
+       DEND
+       END

@@ -1,0 +1,5 @@
+      REAL FUNCTION RADD(X,Y)
+      REAL X,Y
+      RADD=X+Y
+      RETURN
+      END
