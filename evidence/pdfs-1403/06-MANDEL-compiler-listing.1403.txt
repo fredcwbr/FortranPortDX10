@@ -1,0 +1,67 @@
+1 MANDEL                        VERSION 4.42                PAGE   0001                      
+0      0001       PROGRAM MANDEL 
+       0002       INTEGER ROW(133),PAL(10) 
+       0003       INTEGER IX,IY,IT,IDX 
+       0004       REAL CR,CI,ZR,ZI,ZRR,ZII,ZT,DX,DY,XMIN,YMAX 
+       0005       PAL(1)=8224 
+       0006       PAL(2)=11808 
+       0007       PAL(3)=14880 
+       0008       PAL(4)=11552 
+       0009       PAL(5)=15648 
+       0010       PAL(6)=11040 
+       0011       PAL(7)=10784 
+       0012       PAL(8)=9504 
+       0013       PAL(9)=8992 
+       0014       PAL(10)=16416 
+       0015       XMIN=-2.0 
+       0016       YMAX=1.5 
+       0017       DX=3.0/132.0 
+       0018       DY=3.0/132.0 
+       0019       DO 50 IY=0,132 
+       0020       CI=YMAX-DY*FLOAT(IY) 
+       0021       DO 40 IX=0,132 
+       0022       CR=XMIN+DX*FLOAT(IX) 
+       0023       ZR=0.0 
+       0024       ZI=0.0 
+       0025       IDX=10 
+       0026       DO 20 IT=1,20 
+       0027       ZRR=ZR*ZR 
+       0028       ZII=ZI*ZI 
+       0029       IF (ZRR+ZII.GT.4.0) GOTO 30 
+       0030       ZT=2.0*ZR*ZI+CI 
+       0031       ZR=ZRR-ZII+CR 
+       0032       ZI=ZT 
+       0033    20 CONTINUE 
+       0034       GOTO 35 
+       0035    30 IDX=(IT+1)/2 
+       0036       IF (IDX.LT.1) IDX=1 
+       0037       IF (IDX.GT.9) IDX=9 
+       0038    35 ROW(IX+1)=PAL(IDX) 
+       0039    40 CONTINUE 
+       0040       WRITE (*,100) (ROW(IX),IX=1,133) 
+       0041    50 CONTINUE 
+       0042   100 FORMAT (133A1) 
+       0043       STOP 
+       0044       END 
+
+1 MANDEL    ALLOCATION          VERSION 4.42                PAGE   0002                      
+0 STATEMENT LABELS: 
+
+    0020 020E         0030 022C         0035 0288         0040 02A8 
+    0050 030C         0100 0328 
+0 SUBPROGRAM REFERENCES: 
+
+         FLOAT             AADD$             ASUB$             AMUL$ 
+         ADIV$             ACMP$             STOP$             IACVT$ 
+0 LOCAL DATA AREA: 
+
+  000E I IT         0010 I IDX        0012 I IX         0014 I IY 
+  0016 R ZT         001A R ZII        001E R ZRR        0022 R ZI 
+  0026 R ZR         002A R CR         002E R CI         0032 R DY 
+  0036 R DX         003A R YMAX       003E R XMIN       0042 I ROW 
+  014C I PAL 
+0 LOGIC SIZE:   0354 
+  DATA SIZE:    0160 
+0 MODULE SIZE:  04B4 
+    0000  WARNING(S) 
+    0000  ERROR(S)

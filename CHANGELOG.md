@@ -2,6 +2,13 @@
 
 All notable changes to **FortranPortDX10** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Live `lprip` (`lp01-framed-eoj/1`) + `prt1403` IBM 1403 greenbar PDF replay (`evidence/pdfs-1403/`, `scripts/patch_eoj_dsk.py`, `scripts/stage7_lprip_eoj_1403.py`):**
+  - Attached `sim990` `LP01` directly to `/mnt/unsynced` and ran `lprip serve --native-mode framed-eoj` live against Option A (`OQ$COPY` + `D300C` guest hook, verified 100% bit-exact against `lp01-native-eoj/fixtures.json`).
+  - Automatically framed and sealed all 10 `PF` jobs (`0` unresolved wire bytes, `[POST-EOJ-PF SVS OK]: True`) and rendered wide 133-column IBM 1403 greenbar PDFs for `LIFE133` and `MANDEL` compiler listings, `XMA` assembly listings, `XLE` link maps, `MPF` memory maps, and 133×133 outputs.
+
 ## [v0.1.0-alpha] — 2026-12-30
 
 ### Added

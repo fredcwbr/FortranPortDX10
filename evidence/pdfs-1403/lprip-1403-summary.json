@@ -1,0 +1,97 @@
+{
+  "lp01_unsynced_path": "/mnt/unsynced/frtrnadapt-eoj-20261230-210031/lp01.out",
+  "lp01_wire_bytes": 82536,
+  "lprip_root": "/mnt/unsynced/frtrnadapt-eoj-20261230-210031/lprip",
+  "reports": [
+    {
+      "dx10_file": "SYS300.LIFEL",
+      "label": "01-LIFE133-compiler-listing",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 1858,
+      "pdf_file": "01-LIFE133-compiler-listing.pdf",
+      "pdf_bytes": 27476
+    },
+    {
+      "dx10_file": "SYS300.LIFEM",
+      "label": "02-LIFE133-xma-listing",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 18339,
+      "pdf_file": "02-LIFE133-xma-listing.pdf",
+      "pdf_bytes": 96638
+    },
+    {
+      "dx10_file": "SYS300.LIFEX",
+      "label": "03-LIFE133-xle-map",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 2627,
+      "pdf_file": "03-LIFE133-xle-map.pdf",
+      "pdf_bytes": 40216
+    },
+    {
+      "dx10_file": "SYS300.LIFEMP",
+      "label": "04-LIFE133-mpf-map",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 615,
+      "pdf_file": "04-LIFE133-mpf-map.pdf",
+      "pdf_bytes": 26306
+    },
+    {
+      "dx10_file": "SYS300.LIFOUT",
+      "label": "05-LIFE133-133x133-output",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 17882,
+      "pdf_file": "05-LIFE133-133x133-output.pdf",
+      "pdf_bytes": 36259
+    },
+    {
+      "dx10_file": "SYS300.MNDLL",
+      "label": "06-MANDEL-compiler-listing",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 2435,
+      "pdf_file": "06-MANDEL-compiler-listing.pdf",
+      "pdf_bytes": 31771
+    },
+    {
+      "dx10_file": "SYS300.MNDLM",
+      "label": "07-MANDEL-xma-listing",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 18842,
+      "pdf_file": "07-MANDEL-xma-listing.pdf",
+      "pdf_bytes": 97052
+    },
+    {
+      "dx10_file": "SYS300.MNDLX",
+      "label": "08-MANDEL-xle-map",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 2628,
+      "pdf_file": "08-MANDEL-xle-map.pdf",
+      "pdf_bytes": 40181
+    },
+    {
+      "dx10_file": "SYS300.MNDLMP",
+      "label": "09-MANDEL-mpf-map",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 616,
+      "pdf_file": "09-MANDEL-mpf-map.pdf",
+      "pdf_bytes": 26285
+    },
+    {
+      "dx10_file": "SYS300.MNDLOT",
+      "label": "10-MANDEL-133x133-output",
+      "wire_protocol": "lp01-framed-eoj/1",
+      "host_state": "SEALED",
+      "wire_bytes": 18094,
+      "pdf_file": "10-MANDEL-133x133-output.pdf",
+      "pdf_bytes": 36807
+    }
+  ]
+}

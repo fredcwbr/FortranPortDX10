@@ -18,7 +18,7 @@ Every example below was **compiled natively inside DX10** via `XTS SYS300.DXFTN 
 | **133×133 1D Game of Life (Nakazoto B23/S24)** | [`examples/LIFE133.F99`](examples/LIFE133.F99) | **0.8 s** on TI-990/10A DX10; **133/133 rows exact character-for-character match** against [`tests/expected-life133.txt`](tests/expected-life133.txt); printed via DX10 `PF` to `LP01` |
 | **133×133 Mandelbrot Set (TI Radix-16)** | [`examples/MANDEL.F99`](examples/MANDEL.F99) | **8.6 s** on TI-990/10A DX10; full vertically symmetric 133×133 ASCII fractal rendered with genuine TI radix-16 `REAL*4`; printed via DX10 `PF` to `LP01` |
 
-See [`evidence/lp01-pf-evidence-20261230.txt`](evidence/lp01-pf-evidence-20261230.txt) (49,647 bytes across 10 native `PF` reports), [`evidence/LIFE133-133x133-output.txt`](evidence/LIFE133-133x133-output.txt), and [`evidence/MANDEL-133x133-output.txt`](evidence/MANDEL-133x133-output.txt).
+See [`evidence/lp01-pf-evidence-20261230.txt`](evidence/lp01-pf-evidence-20261230.txt) (49,647 bytes across 10 native `PF` reports), [`evidence/pdfs-1403/`](evidence/pdfs-1403/) (10 IBM 1403 wide greenbar PDFs rendered end-to-end via DX10 `PF` -> `/mnt/unsynced` `LP01` -> `lprip` Option A `framed-eoj` -> `sim990_1403_filter` -> `prt1403`), [`evidence/LIFE133-133x133-output.txt`](evidence/LIFE133-133x133-output.txt), and [`evidence/MANDEL-133x133-output.txt`](evidence/MANDEL-133x133-output.txt).
 
 ---
 
@@ -59,9 +59,9 @@ To boot the included disposable DX10 disk in `sim990`, build `sim990` with **`-D
 | [`upstream-sources/`](upstream-sources/) | Unmodified Beard `NCOMPILE/` and `EQUATES/` sources referenced by `build_dx10.py` |
 | [`examples/`](examples/) | All 7 verified FORTRAN sources (`HELLO`, `CALLER`, `PLUS`, `R16DRV`, `RADD`, `LIFE133`, `MANDEL`) |
 | [`tests/`](tests/) | DNOS radix-16 oracle tests, `a99` bootstrap regression suite, `LIFE133` 133×133 reference |
-| [`scripts/`](scripts/) | `build_dx10.py` and end-to-end DX10 `sim990` staging/compile/link/run/`PF` automation scripts |
+| [`scripts/`](scripts/) | `build_dx10.py`, end-to-end DX10 `sim990` staging/compile/link/run/`PF` scripts, and `patch_eoj_dsk.py` + `stage7_lprip_eoj_1403.py` (`lprip` `framed-eoj` + `prt1403` PDF replay) |
 | [`diffs/`](diffs/) | Git patches and diff summaries from baseline `d05c579` to `25168ea` |
-| [`evidence/`](evidence/) | Raw 49,647-byte `LP01` `PF` capture, 133×133 outputs, compiler listings, `XLE`/`MPF` maps, full JSON bundle |
+| [`evidence/`](evidence/) | Raw 49,647-byte `LP01` `PF` capture, 10 IBM 1403 greenbar PDFs (`evidence/pdfs-1403/`), 133×133 outputs, compiler listings, `XLE`/`MPF` maps, full JSON bundle |
 | [`media/`](media/) | Disposable working `sys300-dx10-fortran-working.dsk.gz`, checksums, and 803/815-cylinder `SVS` media notes |
 | [`handback/`](handback/) | `SYS300D-PRISTINE-REPLAY-LOG.md`, session chronicle, prompt addendum, LP01 async/sync report, acceptance report |
 | [`ARCHITECTURE-AND-DECISIONS.md`](ARCHITECTURE-AND-DECISIONS.md) | Architectural adaptations, ABI/radix-16 decisions, DX10 memory maps |

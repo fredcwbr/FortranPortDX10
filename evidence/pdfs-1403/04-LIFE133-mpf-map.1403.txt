@@ -1,0 +1,13 @@
+     FILE MAP OF SYS300.LIFEP 
+       TODAY IS 12:00:57 SATURDAY, DEC 30, 1989. 
+
+TASKS: MAXIMUM POSSIBLE =   1 
+ ID    NAME   LENGTH LOAD PRI  S P M R D E O C  OVLY  P1/SAME P2/SAME  INSTALLED 
+ 01  LIFE133   0870  0F80   4        R                01/Y              12/30/89 
+
+PROCEDURES: MAXIMUM POSSIBLE =   1 
+ ID    NAME   LENGTH LOAD     M D E W C                                INSTALLED 
+ 01  FTNRT     0F72  0000                                               12/30/89 
+
+OVERLAYS: MAXIMUM POSSIBLE =   1 
+ ID    NAME   LENGTH LOAD   MAP  D  OVLY                               INSTALLED 

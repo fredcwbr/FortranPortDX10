@@ -1,0 +1,54 @@
+1 LIFE133                       VERSION 4.42                PAGE   0001                      
+0      0001       PROGRAM LIFE133 
+       0002       INTEGER X(137),Y(137),ROW(133) 
+       0003       INTEGER I,G,S,C,KSP,KST 
+       0004       KSP=8224 
+       0005       KST=10784 
+       0006       DO 10 I=1,137 
+       0007       X(I)=0 
+       0008       Y(I)=0 
+       0009    10 CONTINUE 
+       0010       S=73 
+       0011       DO 20 I=3,135 
+       0012       S=5*S+1 
+       0013       S=S-1024*(S/1024) 
+       0014       IF (S.LT.512) X(I)=1 
+       0015    20 CONTINUE 
+       0016       DO 60 G=1,133 
+       0017       DO 40 I=3,135 
+       0018       C=X(I-2)+X(I-1)+X(I+1)+X(I+2) 
+       0019       Y(I)=0 
+       0020       IF (X(I).EQ.0) GOTO 30 
+       0021       IF (C.EQ.2.OR.C.EQ.4) Y(I)=1 
+       0022       GOTO 40 
+       0023    30 IF (C.EQ.2.OR.C.EQ.3) Y(I)=1 
+       0024    40 CONTINUE 
+       0025       DO 50 I=3,135 
+       0026       X(I)=Y(I) 
+       0027       ROW(I-2)=KSP 
+       0028       IF (X(I).NE.0) ROW(I-2)=KST 
+       0029    50 CONTINUE 
+       0030       WRITE (*,100) (ROW(I),I=1,133) 
+       0031    60 CONTINUE 
+       0032   100 FORMAT (133A1) 
+       0033       STOP 
+       0034       END 
+
+1 LIFE133   ALLOCATION          VERSION 4.42                PAGE   0002                      
+0 STATEMENT LABELS: 
+
+    0010 0044         0020 00D8         0030 01D8         0040 021E 
+    0050 02A6         0060 030A         0100 0326 
+0 SUBPROGRAM REFERENCES: 
+
+         STOP$ 
+0 LOCAL DATA AREA: 
+
+  0012 I C          0014 I G          0016 I S          0018 I I 
+  001A I KST        001C I KSP        001E I X          0130 I Y 
+  0242 I ROW 
+0 LOGIC SIZE:   0336 
+  DATA SIZE:    034C 
+0 MODULE SIZE:  0682 
+    0000  WARNING(S) 
+    0000  ERROR(S)
